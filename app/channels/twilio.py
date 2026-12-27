@@ -99,10 +99,19 @@ def _parse(params: dict[str, str]) -> IncomingMessage:
 FAILURE_TEXT = "Извините, у меня сбой. Попробуйте написать ещё раз через минуту."
 
 
+def _deliver(to: str, reply: engine.Reply) -> bool:
+    """Один ответ = одно сообщение. Чек уходит картинкой в том же сообщении, текст в подписи:
+    если картинка не дойдёт, данные заказа всё равно видны."""
+    base = settings().public_base_url
+    if reply.receipt_url and base:
+        return channel.send_image(to, base + reply.receipt_url, caption=reply.text)
+    return channel.send_text(to, reply.text)
+
+
 def _answer(to: str, msg: IncomingMessage, ticket: int) -> None:
     """Ответ в очереди гостя: отправка тоже внутри очереди, порядок не путается."""
     try:
-        engine.handle(msg, ticket=ticket, deliver=lambda text: channel.send_text(to, text))
+        engine.handle_reply(msg, ticket=ticket, deliver=lambda reply: _deliver(to, reply))
     except Exception:
         log.exception("Движок упал на сообщении %s", msg.message_id)
         channel.send_text(to, FAILURE_TEXT)

@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import db, delivery, hours, menu, planner, rules, storage, upsell, userqueue
+from app import db, delivery, hours, menu, planner, receipts, rules, storage, upsell, userqueue
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
 from app.hours import DELIVERY, PICKUP
@@ -470,12 +470,13 @@ def _missing(state: DialogState, at: datetime) -> list[str]:
     return items
 
 
-def _summary(state: DialogState, at: datetime) -> str:
+def _order_text(state: DialogState, at: datetime) -> list[str]:
+    """Состав заказа, итог, получение, время, оплата: для «Проверьте заказ» и после подтверждения."""
     lang = state.lang
     r = _restaurant_of(state.cart)
     lines = _lines(state.cart)
     total = _total(state.cart)
-    out = [t(lang, "summary"), f"{r}:", _fmt_lines(lines),
+    out = [f"{r}:", _fmt_lines(lines),
            t(lang, "total", total=money(total), per_person=money(round(total / state.people)))
            if state.people and state.people > 1 else t(lang, "total_one", total=money(total))]
     if state.budget is not None and total > state.budget:
@@ -490,8 +491,11 @@ def _summary(state: DialogState, at: datetime) -> str:
     out.append(t(lang, "s_payment", payment=t(lang, state.payment)))
     if state.allergens:
         out.append(t(lang, "s_allergy", items=", ".join(state.allergens)))
-    out.append(t(lang, "s_ask"))
-    return _join(*out)
+    return out
+
+
+def _summary(state: DialogState, at: datetime) -> str:
+    return _join(t(state.lang, "summary"), *_order_text(state, at), t(state.lang, "s_ask"))
 
 
 def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
@@ -510,11 +514,14 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
         "branch": state.branch, "time": state.time, "payment": state.payment, "people": state.people,
         "budget": state.budget, "allergens": state.allergens, "avoid": state.avoid,
         "vegetarian": state.vegetarian, "delivery_free": free, "lang": state.lang,
+        "time_text": _when(datetime.fromisoformat(state.time), at, state.lang),
     }
     order_id = storage.save_order(user_id, total, payload)
+    receipts.create(order_id)
     state.order_id, state.status = order_id, "done"
     log.info("Заказ №%04d передан оператору: %s, %d ₸, %s", order_id, r, total, state.method)
-    return t(state.lang, "done", number=f"{order_id:04d}", fee_part="" if free else t(state.lang, "done_fee"))
+    done = t(state.lang, "done", number=f"{order_id:04d}", fee_part="" if free else t(state.lang, "done_fee"))
+    return _join(done, "", *_order_text(state, at))   # те же данные, что на чеке: картинка может не дойти
 
 
 def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime, user_id: str,
@@ -691,7 +698,8 @@ def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int |
             text = respond(state, msg, at or hours.now())
             storage.save_state(msg.user_id, state.to_dict())
             order_id = state.order_id if state.order_id != before else None
-            reply = Reply(text, order_id)
+            token = storage.receipt_token(order_id) if order_id else None
+            reply = Reply(text, order_id, receipts.path(token) if token else None)
         except Exception:
             # Бот не молчит: ошибка в коде не обрывает разговор. Состояние не
             # сохраняем, чтобы не записать наполовину изменённый заказ.

@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS dialogs (user_id TEXT PRIMARY KEY, state TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, created_at TEXT, total INTEGER, payload TEXT
 );
+CREATE TABLE IF NOT EXISTS receipts (token TEXT PRIMARY KEY, order_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, at TEXT, reason TEXT);
 CREATE TABLE IF NOT EXISTS not_found (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, query TEXT, reason TEXT);
 """
@@ -108,6 +109,23 @@ def get_order(order_id: int) -> dict | None:
     with _connect() as con:
         row = con.execute("SELECT total, payload FROM orders WHERE id = ?", (order_id,)).fetchone()
     return {"total": row[0], **json.loads(row[1])} if row else None
+
+
+def save_receipt(token: str, order_id: int) -> None:
+    with _connect() as con:
+        con.execute("INSERT INTO receipts VALUES (?, ?)", (token, order_id))
+
+
+def receipt_order_id(token: str) -> int | None:
+    with _connect() as con:
+        row = con.execute("SELECT order_id FROM receipts WHERE token = ?", (token,)).fetchone()
+    return row[0] if row else None
+
+
+def receipt_token(order_id: int) -> str | None:
+    with _connect() as con:
+        row = con.execute("SELECT token FROM receipts WHERE order_id = ?", (order_id,)).fetchone()
+    return row[0] if row else None
 
 
 def save_handoff(user_id: str, reason: str) -> int:

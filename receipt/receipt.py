@@ -155,10 +155,10 @@ def _paint(order, height):
     return img, y + 40 + M
 
 
-def render(order, path):
+def render(order, path, format=None):
     _, height = _paint(order, 4000)           # первый проход измеряет высоту
     img, _ = _paint(order, int(height))
-    img.save(path)
+    img.save(path, format=format)             # path может быть и файлом в памяти (format="PNG")
     return path
 
 
