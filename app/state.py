@@ -40,6 +40,7 @@ class DialogState:
     asked: list[str] = field(default_factory=list)       # что уже спрашивали: не спрашивать дважды
     turns: int = 0                      # сколько сообщений гостя обработано
     ai_tokens: int = 0                  # токены ИИ на этот заказ: для расчёта стоимости в PDF
+    options: list[str] = field(default_factory=list)     # тексты кнопок последнего ответа: «2» = вторая кнопка
 
     def to_dict(self) -> dict:
         return asdict(self)

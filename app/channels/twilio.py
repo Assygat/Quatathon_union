@@ -103,9 +103,10 @@ def _deliver(to: str, reply: engine.Reply) -> bool:
     """Один ответ = одно сообщение. Чек уходит картинкой в том же сообщении, текст в подписи:
     если картинка не дойдёт, данные заказа всё равно видны."""
     base = settings().public_base_url
+    text = reply.whatsapp_text          # кнопок в песочнице нет: те же варианты цифрами
     if reply.receipt_url and base:
-        return channel.send_image(to, base + reply.receipt_url, caption=reply.text)
-    return channel.send_text(to, reply.text)
+        return channel.send_image(to, base + reply.receipt_url, caption=text)
+    return channel.send_text(to, text)
 
 
 def _answer(to: str, msg: IncomingMessage, ticket: int) -> None:

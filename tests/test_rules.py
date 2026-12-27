@@ -192,3 +192,15 @@ def test_lang(text, lang):
 
 def test_choice():
     assert parse("1").choice == 1 and parse("2.").choice == 2 and parse("12").choice is None
+
+
+@pytest.mark.parametrize("text, budget", [
+    ("бес мың теңгеге дейін", 5000), ("еки мын", 2000), ("пять тысяч на троих", 5000),
+    ("до пяти тысяч", 5000), ("до трёх тысяч", 3000), ("бюджет десять тысяч", 10000),
+])
+def test_budget_in_words(text, budget):
+    assert parse(text).budget == budget
+
+
+def test_not_spicy_kazakh_negative():
+    assert parse("ащы болмасын").spicy_ok is False

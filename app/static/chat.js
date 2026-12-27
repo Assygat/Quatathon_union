@@ -52,8 +52,30 @@
       div.appendChild(cap);
     }
     log.appendChild(div);
+    if (item.options && item.options.length) log.appendChild(optionRow(item.options));
     scrollDown();
     return div;
+  }
+
+  // Кнопки быстрых ответов: список прислал движок, кнопка отправляет обычный текст
+  function optionRow(options) {
+    var row = document.createElement("div");
+    row.className = "options";
+    row.setAttribute("role", "group");
+    row.setAttribute("aria-label", "Быстрые ответы");
+    options.forEach(function (opt) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "opt";
+      b.textContent = opt.label;
+      b.addEventListener("click", function () { submit(opt.text); });
+      row.appendChild(b);
+    });
+    return row;
+  }
+
+  function clearOptions() {
+    Array.prototype.forEach.call(log.querySelectorAll(".options"), function (el) { el.remove(); });
   }
 
   function add(item, keep) {
@@ -94,6 +116,7 @@
     text = (text || "").trim();
     if (!text || busy) return;
     showExamples(false);
+    clearOptions();
     add({ who: "guest", text: text });
     input.value = "";
     updateCounter();
@@ -116,7 +139,7 @@
     }).then(function (r) {
       pending.remove();
       if (r.status === 200 && r.data.reply) {
-        add({ who: "bot", text: r.data.reply, receipt: r.data.receipt || null });
+        add({ who: "bot", text: r.data.reply, receipt: r.data.receipt || null, options: r.data.options || [] });
       } else if (r.data && r.data.error) {
         add({ who: "note", text: r.data.error }, false);
       } else if (r.status !== 200) {
@@ -166,7 +189,10 @@
     renderChips();
     history = load();
     if (history.length) {
-      history.forEach(function (item) { bubble(item); });
+      history.forEach(function (item, i) {
+        var last = i === history.length - 1;
+        bubble(last ? item : { who: item.who, text: item.text, receipt: item.receipt });
+      });
       showExamples(history.length <= 1);
     } else {
       add({ who: "bot", text: config.greeting });

@@ -32,7 +32,7 @@ from app.hours import DELIVERY, PICKUP
 from app.menu import Dish
 from app.rules import Parsed, TimeReq
 from app.state import DialogState
-from app.templates import money, t
+from app.templates import money, option, t
 from app.text import norm
 
 log = logging.getLogger("quatathon.engine")
@@ -596,6 +596,8 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         return t(state.lang, "no_text")
     if len(text) > MAX_TEXT:
         return t(state.lang, "too_long", limit=MAX_TEXT)
+    if re.fullmatch(r"\d", text) and 1 <= int(text) <= len(state.options):
+        text = state.options[int(text) - 1]      # «2» в WhatsApp = вторая кнопка из прошлого ответа
     at = at.astimezone(hours.TZ)
 
     # В адресе бывают слова, похожие на заказ («ул. Восточная 5»): после набора их не считаем
@@ -669,6 +671,9 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         elif dt is not None:
             state.time = dt.isoformat()
 
+    if (state.status == "new" and state.people is None and "people" in state.asked and p.people is None
+            and re.fullmatch(r"\d{1,3}", text) and 0 < int(text) <= 200):
+        p.people = int(text)        # «Сколько вас?» — «2»
     had_cart = bool(state.cart)
     changed = _apply(state, p)
 
@@ -688,6 +693,43 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     return _propose(state, at, msg.user_id, notes, updated=had_cart)
 
 
+def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
+    """Кнопки к ответу по этапу заказа. Второе значение: можно ли отвечать цифрой
+    (на вопрос «сколько вас и можно ли острое?» цифра значит число людей, поэтому нельзя)."""
+    lang = state.lang
+    keys: list[str] = []
+    if state.status == "proposed":
+        keys = ["delivery", "pickup"]
+        if state.spicy_ok is None and any(d.spicy for d, _ in _lines(state.cart)):
+            keys.append("no_spicy")
+    elif state.status == "details":
+        if state.method == DELIVERY and not state.zone and "zone_hint" in state.asked:
+            keys += ["city", "suburb"]           # вопрос «1 - по городу, 2 - за город» уже задан
+        if state.upsell_offer:
+            keys += ["yes_add", "no_add"]
+        elif state.suggested_time:
+            keys.append("yes_time")
+        if not state.upsell_offer:
+            if state.method == DELIVERY and not state.zone and "zone_hint" not in state.asked:
+                keys += ["city", "suburb"]
+            if not state.time and not state.suggested_time:
+                keys.append("asap")
+            if not state.payment:
+                keys += ["cash", "card"]
+    elif state.status == "confirm":
+        keys = ["yes_confirm", "change"]
+    elif state.status == "new" and "spicy" in state.asked and state.spicy_ok is None:
+        return [option(lang, "spicy"), option(lang, "no_spicy")], False
+    return [option(lang, k) for k in keys], True
+
+
+def numbered(text: str, options) -> str:
+    """Для WhatsApp: те же кнопки нумерацией «1 - …, 2 - …», если в тексте её ещё нет."""
+    if not options or re.search(r"(^|\s)1 - ", text):
+        return text
+    return text + "\n" + "\n".join(f"{i} - {label}" for i, (label, _) in enumerate(options, 1))
+
+
 class _Rejected(Exception):
     """guard.py не пропустил ответ."""
 
@@ -697,6 +739,12 @@ class Reply:
     text: str
     order_id: int | None = None      # заказ, подтверждённый именно этим сообщением
     receipt_url: str | None = None   # ссылка на картинку чека (только после подтверждения)
+    options: tuple[tuple[str, str], ...] = ()   # кнопки: (надпись, текст для отправки)
+    numbered: bool = False           # можно ли ответить цифрой (для WhatsApp)
+
+    @property
+    def whatsapp_text(self) -> str:
+        return numbered(self.text, self.options) if self.numbered else self.text
 
 
 def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int | None = None,
@@ -721,9 +769,13 @@ def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int |
                 text = t(state.lang, "guard_fallback")
                 if order_id is None:
                     raise _Rejected()      # состояние не сохраняем: гость не видел этот набор
+                options, number_ok = [], False
+            else:
+                options, number_ok = _options(state)
+            state.options = [text_ for _, text_ in options] if number_ok else []
             storage.save_state(msg.user_id, state.to_dict())
             token = storage.receipt_token(order_id) if order_id else None
-            reply = Reply(text, order_id, receipts.path(token) if token else None)
+            reply = Reply(text, order_id, receipts.path(token) if token else None, tuple(options), number_ok)
         except _Rejected:
             reply = Reply(t(state.lang, "guard_fallback"))
         except Exception:
