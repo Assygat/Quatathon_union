@@ -7,7 +7,7 @@
 - Посетитель получает случайный номер сессии в cookie. По его хешу движок
   хранит диалог, поэтому у каждого посетителя свой разговор.
 - POST /chat/api/message: одно сообщение гостя → один ответ бота (JSON).
-- POST /chat/api/reset: «Начать заново», старый диалог стирается, сессия новая.
+- POST /chat/api/reset: «Начать заново», текущий диалог стирается (профиль остаётся).
 - Защита: не чаще одного сообщения в секунду и не больше 15 в минуту на сессию,
   40 в минуту на один адрес; текст длиннее 500 знаков движок не разбирает.
 """
@@ -185,10 +185,12 @@ def message(body: ChatIn, request: Request, response: Response):
 
 @router.post("/chat/api/reset")
 def reset(request: Request, response: Response) -> dict:
-    """«Начать заново»: стираем диалог и выдаём новую сессию."""
+    """«Начать заново»: стираем текущий диалог. Профиль (если гость разрешил его запомнить)
+    остаётся; всё целиком удаляет команда «забудь меня»."""
     sid, new = _session(request)
-    if not new:
+    if new:
+        _set_cookie(request, response, sid)
+    else:
         storage.delete_state(user_id(sid))
-    _set_cookie(request, response, secrets.token_urlsafe(24))
     _no_store(response)
     return {"greeting": t("ru", "start")}

@@ -109,12 +109,13 @@ class Parsed:
     extra_words: list[str] = field(default_factory=list)
     choice: int | None = None
     diet_table: int | None = None
+    menu_id: str | None = None          # «Хочу из меню: … (MK063)» — кнопка «Заказать» на сайте
     intents: set[str] = field(default_factory=set)
 
     @property
     def has_order_info(self) -> bool:
         return any(v is not None for v in (self.budget, self.people, self.cuisine, self.restaurant, self.spicy_ok)) \
-            or bool(self.allergens or self.avoid or self.vegetarian or self.kids or self.dish_words)
+            or bool(self.allergens or self.avoid or self.vegetarian or self.kids or self.dish_words or self.menu_id)
 
 
 # --- отдельные распознаватели ---------------------------------------------
@@ -242,7 +243,7 @@ def _spicy(t: str) -> bool | None:
 def _restrictions(t: str) -> tuple[list[str], list[str]]:
     allergens, avoid = [], []
     for part in re.findall(r"аллерг\w*(?:\s+на)?\s+([а-я ,и]+)|непереносим\w*\s+([а-я ]+)", t):
-        chunk = " ".join(part)
+        chunk = re.split(r"\b(?:без|не|кроме)\b", " ".join(part))[0]   # «аллергия на орехи, без лука»: лук не аллергия
         allergens += [a for a, p in ALLERGEN_WORDS if re.search(p, chunk) and a not in allergens]
     for chunk in re.findall(r"\bбез\s+([а-я]+)|([а-я]+)сыз\b", t):
         word = " ".join(chunk)
@@ -275,6 +276,14 @@ def _intents(t: str) -> set[str]:
         found.add("calories")
     if re.search(r"гастрит|язв|диабет|панкреатит|желчн|печен[ьи]\b|диет", t):
         found.add("diet")
+    if re.search(r"забудь (меня|обо мне|про меня|мои данные|вс[её] обо мне)|удали (меня|мои данные|мой профиль|профиль)|"
+                 r"сотри (меня|мои данные|профиль)|мени умыт|деректеримди (жой|ошир)|forget me", t):
+        found.add("profile_forget")
+    if re.search(r"что ты (обо|про|о) мне (помнишь|знаешь|запомнил)|что ты помнишь|что ты запомнил|мой профиль|"
+                 r"мен туралы не|не есте сакта|what do you remember", t):
+        found.add("profile_show")
+    if re.search(r"\bзапомни|есте сакта|сактап кой", t):
+        found.add("profile_save")
     if re.search(r"спасибо|рахмет|благодарю", t):
         found.add("thanks")
     if re.search(r"\bменю\b|что есть|что у вас есть|не бар", t):
@@ -311,6 +320,9 @@ def parse(text: str) -> Parsed:
     m = re.search(r"стол\w*\s*(?:№|номер|n)?\s*(\d{1,2})", t)
     if m:
         p.diet_table = int(m.group(1))
+    m = re.search(r"\((mk\d{3})\)", t)
+    if m and "из меню" in t:
+        p.menu_id = m.group(1).upper()
     p.intents = _intents(t)
     if p.diet_table:
         p.intents.add("diet")

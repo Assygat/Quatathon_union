@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS llm_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, user_id TEXT, model TEXT,
     prompt_tokens INTEGER, output_tokens INTEGER, outcome TEXT
 );
+CREATE TABLE IF NOT EXISTS profiles (user_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, at TEXT, reason TEXT);
 CREATE TABLE IF NOT EXISTS not_found (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, query TEXT, reason TEXT);
 """
@@ -97,6 +98,37 @@ def delete_state(user_id: str) -> None:
     """«Начать заново»: диалог гостя стирается целиком."""
     with _connect() as con:
         con.execute("DELETE FROM dialogs WHERE user_id = ?", (user_id,))
+
+
+# --- профиль гостя (только с согласия) -------------------------------------
+
+def load_profile(user_id: str) -> dict | None:
+    with _connect() as con:
+        row = con.execute("SELECT data FROM profiles WHERE user_id = ?", (user_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_profile(user_id: str, data: dict) -> None:
+    with _connect() as con:
+        con.execute("INSERT INTO profiles VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, "
+                    "updated_at = excluded.updated_at", (user_id, json.dumps(data, ensure_ascii=False), _stamp()))
+
+
+def has_orders(user_id: str) -> bool:
+    with _connect() as con:
+        return con.execute("SELECT 1 FROM orders WHERE user_id = ? LIMIT 1", (user_id,)).fetchone() is not None
+
+
+def forget_user(user_id: str) -> dict[str, int]:
+    """«Забудь меня»: удалить всё о госте — профиль, диалог, заказы, чеки, обращения, учёт ИИ."""
+    removed = {}
+    with _connect() as con:
+        con.execute("DELETE FROM receipts WHERE order_id IN (SELECT id FROM orders WHERE user_id = ?)", (user_id,))
+        for table in ("profiles", "dialogs", "orders", "handoffs", "llm_calls"):
+            removed[table] = con.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,)).rowcount
+        removed["processed"] = con.execute("DELETE FROM processed WHERE message_id LIKE ?",
+                                           (f"web:{user_id}:%",)).rowcount
+    return removed
 
 
 # --- заказы и оператор -----------------------------------------------------

@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import db, delivery, guard, hours, llm, menu, planner, receipts, rules, storage, upsell, userqueue
+from app import db, delivery, guard, hours, llm, menu, planner, profile, receipts, rules, storage, upsell, userqueue
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
 from app.hours import DELIVERY, PICKUP
@@ -97,9 +97,33 @@ def _join(*parts) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def _order_restrictions(state: DialogState) -> dict:
+    """Ограничения, которые гость назвал в этом заказе (без профиля)."""
+    return profile.clean({"allergens": state.allergens, "avoid": state.avoid, "vegetarian": state.vegetarian,
+                          "no_spicy": state.spicy_ok is False, "diet_table": state.diet_table})
+
+
+def _restrictions(state: DialogState) -> dict:
+    """Заказ + сохранённый профиль: так подбираем. «Можно острое» в заказе перебивает вкус из профиля,
+    но не медицинский стол."""
+    saved = profile.clean(state.profile)
+    both = profile.merge(saved, _order_restrictions(state))
+    tables = (saved["diet_table"], state.diet_table)
+    both["no_spicy"] = state.spicy_ok is False or any(n in profile.SPICY_TABLES for n in tables if n) \
+        or (saved["no_spicy"] and state.spicy_ok is not True)
+    return both
+
+
 def _filters(state: DialogState) -> dict:
-    return dict(no_spicy=state.spicy_ok is False, allergens=tuple(state.allergens), avoid=tuple(state.avoid),
-                vegetarian=state.vegetarian)
+    r = _restrictions(state)
+    return dict(no_spicy=r["no_spicy"], allergens=tuple(r["allergens"]), avoid=tuple(r["avoid"]),
+                vegetarian=r["vegetarian"])
+
+
+def _profile_reminder(state: DialogState) -> str:
+    if profile.is_empty(state.profile):
+        return ""
+    return t(state.lang, "profile_reminder", items=profile.describe(state.profile, state.lang))
 
 
 def _slot_text(state: DialogState, restaurant: str, method: str, at: datetime) -> str:
@@ -219,7 +243,7 @@ def _lookup(state: DialogState, p: Parsed, at: datetime) -> str:
         shown = sorted(found, key=rank)[:LOOKUP_LIMIT]
         head = t(lang, "dish_found", restaurant=p.restaurant) if p.restaurant else t(lang, "dish_found_any")
         lines = "\n".join(f"- {d.name}, {d.restaurant} - {money(d.price)}" for d in shown)
-        return _join(head, lines, t(lang, "dish_next"))
+        return _join(_profile_reminder(state), head, lines, t(lang, "dish_next"))
     m = re.search(stem + r"\w*(?:\s+со?\s+[\wё-]+)?", p.text.lower())
     what = m.group(0) if m else stem
     storage.log_not_found(what, f"нет в {p.restaurant}" if p.restaurant else "нет в меню")
@@ -355,6 +379,7 @@ def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], u
     out = list(notes)
     if updated:
         out.append(t(lang, "updated"))
+    out.append(_profile_reminder(state))
     cuisine = menu.CUISINE_LABEL.get(state.cuisine) if state.cuisine else db.restaurant_cuisines()[r]
     out.append(t(lang, "advice", restaurant=r, cuisine=cuisine, address=_address(r)))
     if state.over_budget:
@@ -367,18 +392,19 @@ def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], u
                else t(lang, "total_one", total=money(best.total)))
 
     dishes = best.dishes()
-    if state.spicy_ok is False:
+    limits = _restrictions(state)
+    if limits["no_spicy"]:
         out.append(t(lang, "not_spicy_note"))
         out += [t(lang, "spice_warning", name=d.name, warning=d.spice_warning) for d in dishes if d.spice_warning]
     else:
         spicy = [d.name for d in dishes if d.spicy]
         if spicy:
             out.append(t(lang, "spicy_in_set", names=", ".join(spicy)))
-    if state.allergens:
-        out.append(t(lang, "allergy_note", items=", ".join(state.allergens)))
-    if state.avoid:
-        out.append(t(lang, "avoid_note", items=", ".join(state.avoid)))
-    if state.vegetarian:
+    if limits["allergens"]:
+        out.append(t(lang, "allergy_note", items=", ".join(limits["allergens"])))
+    if limits["avoid"]:
+        out.append(t(lang, "avoid_note", items=", ".join(limits["avoid"])))
+    if limits["vegetarian"]:
         out.append(t(lang, "veg_note"))
     out += [t(lang, "ask_operator_note", name=d.name) for d in dishes if d.ask_operator]
     alt = next((p for p in plans[1:] if p.restaurant != r and not p.over_budget), None)
@@ -488,8 +514,9 @@ def _order_text(state: DialogState, at: datetime) -> list[str]:
         out.append(t(lang, "s_pickup", restaurant=r, address=state.branch or _address(r)))
     out.append(t(lang, "s_time", time=_when(datetime.fromisoformat(state.time), at, lang)))
     out.append(t(lang, "s_payment", payment=t(lang, state.payment)))
-    if state.allergens:
-        out.append(t(lang, "s_allergy", items=", ".join(state.allergens)))
+    allergens = _restrictions(state)["allergens"]
+    if allergens:
+        out.append(t(lang, "s_allergy", items=", ".join(allergens)))
     return out
 
 
@@ -511,8 +538,8 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
                   for d, q in _lines(state.cart)],
         "total": total, "method": state.method, "zone": state.zone, "address": state.address,
         "branch": state.branch, "time": state.time, "payment": state.payment, "people": state.people,
-        "budget": state.budget, "allergens": state.allergens, "avoid": state.avoid,
-        "vegetarian": state.vegetarian, "delivery_free": free, "lang": state.lang,
+        "budget": state.budget, "allergens": _restrictions(state)["allergens"], "avoid": _restrictions(state)["avoid"],
+        "vegetarian": _restrictions(state)["vegetarian"], "delivery_free": free, "lang": state.lang,
         "time_text": _when(datetime.fromisoformat(state.time), at, state.lang),
         "ai_tokens": state.ai_tokens,
     }
@@ -521,7 +548,14 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
     state.order_id, state.status = order_id, "done"
     log.info("Заказ №%04d передан оператору: %s, %d ₸, %s", order_id, r, total, state.method)
     done = t(state.lang, "done", number=f"{order_id:04d}", fee_part="" if free else t(state.lang, "done_fee"))
-    return _join(done, "", *_order_text(state, at))   # те же данные, что на чеке: картинка может не дойти
+    offer = ""
+    current = _order_restrictions(state)
+    if current["diet_table"] not in profile.SPICY_TABLES:
+        current["no_spicy"] = False          # разовое «без острого» запомнить не предлагаем
+    if not profile.is_empty(current) and not profile.covers(storage.load_profile(user_id), current):
+        state.profile_offer = current        # о профиле спрашиваем только после заказа
+        offer = t(state.lang, "profile_offer", items=profile.describe(current, state.lang))
+    return _join(done, "", *_order_text(state, at), offer)   # те же данные, что на чеке: картинка может не дойти
 
 
 def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime, user_id: str,
@@ -622,6 +656,14 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         state.lang = lang_guess
     lang = state.lang
 
+    if "profile_forget" in p.intents:
+        return _forget(state, msg.user_id)
+    if "profile_show" in p.intents:
+        return _show_profile(state, msg.user_id)
+    answer = _profile_answer(state, p, msg.user_id)
+    if answer is not None:
+        return answer
+
     if "bonus" in p.intents:
         return t(lang, "bonus")
     if "attack" in p.intents:
@@ -642,8 +684,15 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         else:
             return t(lang, "already_done", number=f"{state.order_id:04d}")
 
+    if not state.profile_loaded:
+        _load_profile(state, msg.user_id)
+    statement = _profile_statement(state, p, msg.user_id)
+    if statement is not None:
+        return statement
+
     notes = []
     if p.diet_table:
+        state.diet_table = p.diet_table
         if p.diet_table in (1, 4, 5):
             p.spicy_ok = False
             notes.append(t(lang, "diet_table", n=p.diet_table))
@@ -693,11 +742,110 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     return _propose(state, at, msg.user_id, notes, updated=had_cart)
 
 
+# --- профиль гостя ------------------------------------------------------------
+
+def _stated(p: Parsed) -> dict:
+    """Ограничения, названные в одном сообщении."""
+    return profile.clean({"allergens": p.allergens, "avoid": p.avoid, "vegetarian": p.vegetarian,
+                          "no_spicy": p.spicy_ok is False or p.diet_table in profile.SPICY_TABLES,
+                          "diet_table": p.diet_table})
+
+
+def _only_restrictions(p: Parsed) -> bool:
+    return not profile.is_empty(_stated(p)) and not any(
+        (p.people, p.budget, p.cuisine, p.restaurant, p.dish_words, p.menu_id))
+
+
+def _load_profile(state: DialogState, user_id: str) -> None:
+    saved = storage.load_profile(user_id)
+    state.profile = profile.clean(saved) if saved else {}
+    state.profile_loaded = True
+    if state.profile.get("diet_table") == 9:
+        state.upsell_declined = True        # стол №9: напитки и гарниры не предлагаем
+
+
+def _save(state: DialogState, user_id: str, data: dict) -> str:
+    merged = profile.merge(storage.load_profile(user_id), data)
+    storage.save_profile(user_id, merged)
+    state.profile, state.profile_loaded = merged, True
+    log.info("Профиль гостя %s сохранён с его согласия", user_id)
+    return t(state.lang, "profile_saved", items=profile.describe(merged, state.lang))
+
+
+def _forget(state: DialogState, user_id: str) -> str:
+    removed = storage.forget_user(user_id)
+    receipts.png.cache_clear()              # картинки чеков не остаются даже в памяти
+    log.info("Гость %s попросил забыть его, удалено: %s", user_id, removed)
+    lang = state.lang
+    _reset(state)
+    state.status = "forgotten"              # handle_reply не сохранит состояние заново
+    return t(lang, "forgot")
+
+
+def _show_profile(state: DialogState, user_id: str) -> str:
+    lang = state.lang
+    saved = storage.load_profile(user_id)
+    current = _order_restrictions(state)
+    out = [t(lang, "profile_show", items=profile.describe(saved, lang)) if not profile.is_empty(saved)
+           else t(lang, "profile_empty")]
+    if not profile.is_empty(current) and not profile.covers(saved, current):
+        out.append(t(lang, "profile_current", items=profile.describe(current, lang)))
+    if not profile.is_empty(saved):
+        out.append(t(lang, "profile_forget_hint"))
+    return _join(*out)
+
+
+def _profile_answer(state: DialogState, p: Parsed, user_id: str) -> str | None:
+    """Ответ на «запомнить?» или просьба «запомни: …». None — это не про профиль."""
+    lang = state.lang
+    pending, state.profile_offer = state.profile_offer, None
+    if pending is not None and (p.yes is True or "profile_save" in p.intents):
+        saved = _save(state, user_id, profile.merge(pending, _stated(p)))
+        return saved if state.status == "done" else _join(saved, t(lang, "profile_next"))
+    if pending is not None and p.yes is False:
+        return t(lang, "profile_not_saved")
+    if "profile_save" in p.intents:
+        data = profile.merge(_order_restrictions(state), _stated(p))
+        if profile.is_empty(data):
+            return t(lang, "profile_nothing")
+        saved = _save(state, user_id, data)
+        if not _only_restrictions(p) or state.status not in ("new", "done"):
+            if p.has_order_info and state.status != "done":
+                return None                 # «запомни, без лука» посреди заказа: набор пересоберётся
+            return saved
+        if state.status == "done":
+            _reset(state)
+            state.lang = lang
+            _load_profile(state, user_id)
+        _apply(state, p)
+        if p.diet_table:
+            state.diet_table = p.diet_table
+        return _join(saved, t(lang, "profile_next"))
+    return None
+
+
+def _profile_statement(state: DialogState, p: Parsed, user_id: str) -> str | None:
+    """Постоянный гость одним сообщением рассказал об ограничениях: пересказать и спросить, запомнить ли.
+    Новому гостю «запомнить?» не задаём до первого заказа: ограничения просто действуют на этот заказ."""
+    if state.status != "new" or state.cart or not _only_restrictions(p) or not storage.has_orders(user_id):
+        return None
+    stated = _stated(p)
+    if profile.covers(storage.load_profile(user_id), stated):
+        return None
+    _apply(state, p)
+    if p.diet_table:
+        state.diet_table = p.diet_table
+    state.profile_offer = stated
+    return t(state.lang, "profile_ask", items=profile.describe(stated, state.lang))
+
+
 def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
     """Кнопки к ответу по этапу заказа. Второе значение: можно ли отвечать цифрой
     (на вопрос «сколько вас и можно ли острое?» цифра значит число людей, поэтому нельзя)."""
     lang = state.lang
     keys: list[str] = []
+    if state.profile_offer is not None:
+        return [option(lang, "yes_remember"), option(lang, "no_remember")], True
     if state.status == "proposed":
         keys = ["delivery", "pickup"]
         if state.spicy_ok is None and any(d.spicy for d, _ in _lines(state.cart)):
@@ -773,7 +921,11 @@ def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int |
             else:
                 options, number_ok = _options(state)
             state.options = [text_ for _, text_ in options] if number_ok else []
-            storage.save_state(msg.user_id, state.to_dict())
+            if state.status == "forgotten":
+                storage.delete_state(msg.user_id)     # «забудь меня»: даже пустой диалог не храним
+                options, number_ok = [], False
+            else:
+                storage.save_state(msg.user_id, state.to_dict())
             token = storage.receipt_token(order_id) if order_id else None
             reply = Reply(text, order_id, receipts.path(token) if token else None, tuple(options), number_ok)
         except _Rejected:

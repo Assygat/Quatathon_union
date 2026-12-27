@@ -96,7 +96,7 @@ def test_start_over_clears_dialog():
     r = c.post("/chat/api/reset")
     assert r.status_code == 200 and r.json()["greeting"] == t("ru", "start")
     assert storage.load_state(uid) is None
-    assert c.cookies[web.COOKIE] != old
+    assert c.cookies[web.COOKIE] == old            # профиль гостя переживает «Начать заново»
     assert say(c, "привет").json()["reply"] == t("ru", "start")
 
 
