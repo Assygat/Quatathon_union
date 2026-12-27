@@ -1,0 +1,193 @@
+"""Веб-чат: тот же движок, что в WhatsApp, но открывается по ссылке без входа.
+
+Сейчас это главный канал: жюри открывает /chat на телефоне или компьютере.
+
+Как устроено:
+- GET /chat отдаёт страницу (app/static/chat.html), стили и скрипт лежат рядом.
+- Посетитель получает случайный номер сессии в cookie. По его хешу движок
+  хранит диалог, поэтому у каждого посетителя свой разговор.
+- POST /chat/api/message: одно сообщение гостя → один ответ бота (JSON).
+- POST /chat/api/reset: «Начать заново», старый диалог стирается, сессия новая.
+- Защита: не чаще одного сообщения в секунду и не больше 15 в минуту на сессию,
+  40 в минуту на один адрес; текст длиннее 500 знаков движок не разбирает.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, Field
+
+from app import engine, storage
+from app.channels.base import IncomingMessage
+from app.templates import t
+
+log = logging.getLogger("quatathon.web")
+router = APIRouter()
+
+STATIC = Path(__file__).resolve().parent.parent / "static"
+FONT = Path(__file__).resolve().parent.parent.parent / "receipt" / "fonts" / "Onest.ttf"
+COOKIE = "mk_chat"
+SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{20,64}$")
+COOKIE_DAYS = 3
+
+EXAMPLES = [
+    "Сәлем! Хочу что-нибудь азиатское, нас двое, до 7 000 ₸",
+    "Что-нибудь до 5 000 ₸",
+    "Маған екі адамға бірдеңе, ащы емес",
+    "Нас 6 человек, казахская кухня",
+]
+
+# Content-Security-Policy: страница грузит только свои файлы, чужие скрипты не выполнятся
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; font-src 'self'; "
+       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+# --- защита от слишком частых сообщений -------------------------------------
+
+class RateLimiter:
+    """Скользящее окно в памяти. Сервер запускается одним процессом, этого хватает."""
+
+    def __init__(self, per_minute: int, min_gap: float = 0.0):
+        self.per_minute, self.min_gap = per_minute, min_gap
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            hits = self._hits.setdefault(key, deque())
+            while hits and now - hits[0] > 60:
+                hits.popleft()
+            if len(hits) >= self.per_minute or (hits and now - hits[-1] < self.min_gap):
+                return False
+            hits.append(now)
+            if len(self._hits) > 10_000:   # не копим память на брошенных сессиях
+                for k in [k for k, v in self._hits.items() if not v or now - v[-1] > 60]:
+                    del self._hits[k]
+            return True
+
+    def clear(self) -> None:
+        with self._lock:
+            self._hits.clear()
+
+
+per_session = RateLimiter(per_minute=15, min_gap=1.0)
+per_ip = RateLimiter(per_minute=40)
+
+
+# --- сессия посетителя -----------------------------------------------------
+
+def _session(request: Request) -> tuple[str, bool]:
+    """Номер сессии из cookie или новый. Второе значение: True, если сессия новая."""
+    sid = request.cookies.get(COOKIE, "")
+    if SESSION_RE.match(sid):
+        return sid, False
+    return secrets.token_urlsafe(24), True
+
+
+def _set_cookie(request: Request, response: Response, sid: str) -> None:
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(COOKIE, sid, max_age=COOKIE_DAYS * 86400, httponly=True, samesite="lax", secure=https)
+
+
+def user_id(sid: str) -> str:
+    """По cookie узнаём посетителя, но в базу пишем только хеш."""
+    return storage.hash_user("web:" + sid)
+
+
+def _client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-forwarded-for", "")
+    return forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "?")
+
+
+def _no_store(response: Response) -> Response:
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# --- страница --------------------------------------------------------------
+
+def _static(name: str, media_type: str) -> FileResponse:
+    response = FileResponse(STATIC / name, media_type=media_type)
+    response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    return RedirectResponse("/chat")
+
+
+@router.get("/chat", include_in_schema=False)
+def chat_page() -> FileResponse:
+    return _static("chat.html", "text/html; charset=utf-8")
+
+
+@router.get("/chat/static/chat.css", include_in_schema=False)
+def chat_css() -> FileResponse:
+    return _static("chat.css", "text/css; charset=utf-8")
+
+
+@router.get("/chat/static/chat.js", include_in_schema=False)
+def chat_js() -> FileResponse:
+    return _static("chat.js", "text/javascript; charset=utf-8")
+
+
+@router.get("/chat/static/onest.ttf", include_in_schema=False)
+def chat_font() -> FileResponse:
+    return FileResponse(FONT, media_type="font/ttf")
+
+
+@router.get("/chat/api/config")
+def config() -> dict:
+    return {"greeting": t("ru", "start"), "examples": EXAMPLES, "max_length": engine.MAX_TEXT}
+
+
+# --- сообщения -------------------------------------------------------------
+
+class ChatIn(BaseModel):
+    text: str = Field(default="", max_length=5000)
+    id: str = Field(default="", max_length=64)
+
+
+def _too_fast(lang: str = "ru") -> JSONResponse:
+    return JSONResponse({"error": t(lang, "too_fast")}, status_code=429)
+
+
+@router.post("/chat/api/message")
+def message(body: ChatIn, request: Request, response: Response):
+    sid, new = _session(request)
+    if not per_ip.allow(_client_ip(request)) or not per_session.allow(sid):
+        log.warning("Веб-чат: слишком часто, сессия %s", user_id(sid))
+        return _too_fast()
+    if new:
+        _set_cookie(request, response, sid)
+    uid = user_id(sid)
+    msg_id = body.id if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", body.id or "") else secrets.token_hex(8)
+    if not storage.first_time(f"web:{uid}:{msg_id}", "web"):
+        return _no_store(JSONResponse({"reply": None, "duplicate": True}))
+    reply = engine.handle_reply(IncomingMessage("web", msg_id, uid, body.text))
+    _no_store(response)
+    return {"reply": reply.text, "receipt": reply.receipt_url}
+
+
+@router.post("/chat/api/reset")
+def reset(request: Request, response: Response) -> dict:
+    """«Начать заново»: стираем диалог и выдаём новую сессию."""
+    sid, new = _session(request)
+    if not new:
+        storage.delete_state(user_id(sid))
+    _set_cookie(request, response, secrets.token_urlsafe(24))
+    _no_store(response)
+    return {"greeting": t("ru", "start")}

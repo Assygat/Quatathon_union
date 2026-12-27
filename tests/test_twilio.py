@@ -141,4 +141,4 @@ def test_phone_is_stored_only_as_hash(env):
 
 
 def test_health(client):
-    assert client.get("/").json() == {"status": "ok"}
+    assert client.get("/health").json() == {"status": "ok"}

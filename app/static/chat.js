@@ -1,0 +1,176 @@
+// Веб-чат: одно сообщение гостя → один ответ бота. Ответ показываем как текст (textContent),
+// поэтому HTML из сообщений не выполнится. История хранится только в этом браузере.
+(function () {
+  "use strict";
+
+  var HISTORY_KEY = "mk_chat_history";
+  var log = document.getElementById("log");
+  var form = document.getElementById("form");
+  var input = document.getElementById("input");
+  var send = document.getElementById("send");
+  var counter = document.getElementById("counter");
+  var examples = document.getElementById("examples");
+  var chips = document.getElementById("chips");
+  var config = { greeting: "", examples: [], max_length: 500 };
+  var history = [];
+  var busy = false;
+
+  function newId() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+  }
+
+  function save() {
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(-80))); } catch (e) { /* приватный режим */ }
+  }
+
+  function load() {
+    try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); } catch (e) { return []; }
+  }
+
+  function scrollDown() { log.scrollTop = log.scrollHeight; }
+
+  function bubble(item) {
+    var div = document.createElement("div");
+    div.className = "msg " + item.who;
+    div.textContent = item.text;
+    if (item.receipt) {
+      var link = document.createElement("a");
+      link.className = "receipt";
+      link.href = item.receipt;
+      link.target = "_blank";
+      link.rel = "noopener";
+      var img = document.createElement("img");
+      img.src = item.receipt;
+      img.alt = "Чек заказа: те же блюда и итог, что в тексте выше";
+      img.loading = "lazy";
+      link.appendChild(img);
+      div.appendChild(link);
+      var cap = document.createElement("span");
+      cap.className = "receipt-caption";
+      cap.textContent = "Предварительный чек, не фискальный. Нажмите, чтобы открыть.";
+      div.appendChild(cap);
+    }
+    log.appendChild(div);
+    scrollDown();
+    return div;
+  }
+
+  function add(item, keep) {
+    bubble(item);
+    if (keep !== false) { history.push(item); save(); }
+  }
+
+  function showExamples(show) {
+    examples.hidden = !show;
+  }
+
+  function renderChips() {
+    chips.textContent = "";
+    config.examples.forEach(function (text) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "chip";
+      b.textContent = text;
+      b.addEventListener("click", function () { submit(text); });
+      chips.appendChild(b);
+    });
+  }
+
+  function setBusy(value) {
+    busy = value;
+    send.disabled = value;
+  }
+
+  function updateCounter() {
+    var left = config.max_length - input.value.length;
+    counter.textContent = left <= 100 ? String(left) : "";
+    counter.className = "counter" + (left <= 20 ? " warn" : "");
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 140) + "px";
+  }
+
+  function submit(text) {
+    text = (text || "").trim();
+    if (!text || busy) return;
+    showExamples(false);
+    add({ who: "guest", text: text });
+    input.value = "";
+    updateCounter();
+    setBusy(true);
+    var pending = bubble({ who: "bot pending", text: "Бот отвечает" });
+    pending.setAttribute("aria-label", "Бот отвечает");
+    var dots = document.createElement("span");
+    dots.className = "dots";
+    pending.appendChild(dots);
+
+    fetch("/chat/api/message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ text: text, id: newId() })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        return { status: res.status, data: data };
+      });
+    }).then(function (r) {
+      pending.remove();
+      if (r.status === 200 && r.data.reply) {
+        add({ who: "bot", text: r.data.reply, receipt: r.data.receipt || null });
+      } else if (r.data && r.data.error) {
+        add({ who: "note", text: r.data.error }, false);
+      } else if (r.status !== 200) {
+        add({ who: "note", text: "Не получилось отправить. Проверьте интернет и попробуйте ещё раз." }, false);
+      }
+    }).catch(function () {
+      pending.remove();
+      add({ who: "note", text: "Нет связи с сервером. Попробуйте ещё раз через минуту." }, false);
+    }).then(function () {
+      setBusy(false);
+      input.focus();
+    });
+  }
+
+  function startOver() {
+    if (busy) return;
+    if (history.length > 1 && !window.confirm("Начать новый диалог? Текущий заказ сотрётся.")) return;
+    setBusy(true);
+    fetch("/chat/api/reset", { method: "POST", credentials: "same-origin" })
+      .then(function (res) { return res.json(); })
+      .then(function (data) { if (data.greeting) config.greeting = data.greeting; })
+      .catch(function () { /* сессия всё равно сменится при следующем ответе */ })
+      .then(function () {
+        history = [];
+        save();
+        log.textContent = "";
+        add({ who: "bot", text: config.greeting });
+        showExamples(true);
+        setBusy(false);
+        input.focus();
+      });
+  }
+
+  form.addEventListener("submit", function (e) { e.preventDefault(); submit(input.value); });
+  input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(input.value); }
+  });
+  input.addEventListener("input", updateCounter);
+  document.getElementById("reset").addEventListener("click", startOver);
+
+  fetch("/chat/api/config").then(function (r) { return r.json(); }).then(function (data) {
+    config = data;
+    input.maxLength = data.max_length;
+  }).catch(function () {
+    config.greeting = "Здравствуйте! Напишите, что хотите, сколько вас и бюджет.";
+  }).then(function () {
+    renderChips();
+    history = load();
+    if (history.length) {
+      history.forEach(function (item) { bubble(item); });
+      showExamples(history.length <= 1);
+    } else {
+      add({ who: "bot", text: config.greeting });
+      showExamples(true);
+    }
+  });
+})();

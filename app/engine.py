@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from app import db, delivery, hours, menu, planner, rules, storage, upsell, userqueue
@@ -40,6 +41,7 @@ NO_TEXT = t("ru", "no_text")
 DEFAULT_PER_PERSON = 4000          # если гость так и не назвал бюджет
 SOON = timedelta(minutes=75)       # ресторан «доступен сейчас», если заказ будет готов в течение 75 минут
 LOOKUP_LIMIT = 5
+MAX_TEXT = 500                     # длиннее не разбираем: защита от мусора и от трат на ИИ
 
 OPEN_QUESTION = re.compile(r"кто (сейчас )?(открыт|работает)|что (сейчас )?(открыто|работает)|часы работы|"
                            r"до скольки|во сколько (открыва|закрыва)|\bашык\b|жумыс уакыт")
@@ -585,6 +587,8 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     text = (msg.text or "").strip()
     if not text:
         return t(state.lang, "no_text")
+    if len(text) > MAX_TEXT:
+        return t(state.lang, "too_long", limit=MAX_TEXT)
     at = at.astimezone(hours.TZ)
 
     # В адресе бывают слова, похожие на заказ («ул. Восточная 5»): после набора их не считаем
@@ -667,22 +671,39 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     return _propose(state, at, msg.user_id, notes, updated=had_cart)
 
 
-def handle(msg: IncomingMessage, at: datetime | None = None, ticket: int | None = None,
-           deliver: Callable[[str], object] | None = None) -> str:
+@dataclass(frozen=True)
+class Reply:
+    text: str
+    order_id: int | None = None      # заказ, подтверждённый именно этим сообщением
+    receipt_url: str | None = None   # ссылка на картинку чека (только после подтверждения)
+
+
+def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int | None = None,
+                 deliver: Callable[[Reply], object] | None = None) -> Reply:
     """Обработать сообщение в очереди гостя: прочитать состояние, ответить, сохранить.
     deliver (отправка в канал) вызывается внутри очереди, чтобы ответы
     уходили в том же порядке, в каком пришли вопросы."""
     with userqueue.turn(msg.user_id, ticket):
         state = DialogState.from_dict(storage.load_state(msg.user_id))
         state.turns += 1
+        before = state.order_id
         try:
-            reply = respond(state, msg, at or hours.now())
+            text = respond(state, msg, at or hours.now())
             storage.save_state(msg.user_id, state.to_dict())
+            order_id = state.order_id if state.order_id != before else None
+            reply = Reply(text, order_id)
         except Exception:
             # Бот не молчит: ошибка в коде не обрывает разговор. Состояние не
             # сохраняем, чтобы не записать наполовину изменённый заказ.
             log.exception("Ошибка движка, этап %s", state.status)
-            reply = t(state.lang, "error")
+            reply = Reply(t(state.lang, "error"))
         if deliver:
             deliver(reply)
         return reply
+
+
+def handle(msg: IncomingMessage, at: datetime | None = None, ticket: int | None = None,
+           deliver: Callable[[str], object] | None = None) -> str:
+    """То же, что handle_reply, но только текст: для симулятора и простых каналов."""
+    send = (lambda r: deliver(r.text)) if deliver else None
+    return handle_reply(msg, at, ticket, send).text

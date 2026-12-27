@@ -1,7 +1,8 @@
 """Веб-сервер бота.
 
 Запуск:  .venv/Scripts/python -m uvicorn app.main:app --port 8000
-Проверка: открыть http://localhost:8000/ , должно быть {"status": "ok"}.
+Веб-чат:  http://localhost:8000/chat   (адрес / тоже ведёт туда)
+Проверка: http://localhost:8000/health , должно быть {"status": "ok"}.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app import db
-from app.channels import twilio
+from app.channels import twilio, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -25,8 +26,9 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="QUATATHON: AI-гид MK Family", lifespan=lifespan)
 app.include_router(twilio.router)
+app.include_router(web.router)
 
 
-@app.get("/")
+@app.get("/health")
 def health() -> dict:
     return {"status": "ok"}

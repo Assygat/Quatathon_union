@@ -88,6 +88,12 @@ def save_state(user_id: str, state: dict) -> None:
         )
 
 
+def delete_state(user_id: str) -> None:
+    """«Начать заново»: диалог гостя стирается целиком."""
+    with _connect() as con:
+        con.execute("DELETE FROM dialogs WHERE user_id = ?", (user_id,))
+
+
 # --- заказы и оператор -----------------------------------------------------
 
 def save_order(user_id: str, total: int, payload: dict) -> int:
