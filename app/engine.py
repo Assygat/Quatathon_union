@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import db, delivery, hours, llm, menu, planner, receipts, rules, storage, upsell, userqueue
+from app import db, delivery, guard, hours, llm, menu, planner, receipts, rules, storage, upsell, userqueue
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
 from app.hours import DELIVERY, PICKUP
@@ -688,6 +688,10 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     return _propose(state, at, msg.user_id, notes, updated=had_cart)
 
 
+class _Rejected(Exception):
+    """guard.py не пропустил ответ."""
+
+
 @dataclass(frozen=True)
 class Reply:
     text: str
@@ -705,11 +709,23 @@ def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int |
         state.turns += 1
         before = state.order_id
         try:
-            text = respond(state, msg, at or hours.now())
-            storage.save_state(msg.user_id, state.to_dict())
+            with guard.watch() as computed:
+                text = respond(state, msg, at or hours.now())
             order_id = state.order_id if state.order_id != before else None
+            problems = guard.check(text, computed)
+            if problems:
+                # В ответе блюдо, цена, сумма или ресторан не сходятся с базой: такой текст не отправляем.
+                log.error("guard остановил ответ гостю %s: %s", msg.user_id, "; ".join(problems))
+                storage.log_not_found(text, "guard: " + "; ".join(problems)[:200])
+                storage.save_handoff(msg.user_id, "guard: ответ не совпал с базой")
+                text = t(state.lang, "guard_fallback")
+                if order_id is None:
+                    raise _Rejected()      # состояние не сохраняем: гость не видел этот набор
+            storage.save_state(msg.user_id, state.to_dict())
             token = storage.receipt_token(order_id) if order_id else None
             reply = Reply(text, order_id, receipts.path(token) if token else None)
+        except _Rejected:
+            reply = Reply(t(state.lang, "guard_fallback"))
         except Exception:
             # Бот не молчит: ошибка в коде не обрывает разговор. Состояние не
             # сохраняем, чтобы не записать наполовину изменённый заказ.
