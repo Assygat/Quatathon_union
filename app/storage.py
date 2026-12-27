@@ -1,14 +1,18 @@
-"""Рабочая база бота data/runtime.db (не в git): повторы сообщений и счётчик исходящих.
+"""Рабочая база бота data/runtime.db (не в git).
 
-Номер телефона здесь не хранится: только его хеш с солью.
+Здесь: обработанные сообщения (отсев повторов), счётчик исходящих, состояние
+диалогов, заказы для оператора, передачи оператору и неудачные запросы.
+Номер телефона не хранится: только его хеш с солью.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path
+
 
 from app.config import ROOT, settings
 from app.hours import now
@@ -18,15 +22,30 @@ DB = ROOT / "data" / "runtime.db"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS processed (message_id TEXT PRIMARY KEY, channel TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS outgoing (day TEXT PRIMARY KEY, count INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS dialogs (user_id TEXT PRIMARY KEY, state TEXT NOT NULL, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, created_at TEXT, total INTEGER, payload TEXT
+);
+CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, at TEXT, reason TEXT);
+CREATE TABLE IF NOT EXISTS not_found (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, query TEXT, reason TEXT);
 """
 
 
-def _connect(db: Path | None = None) -> sqlite3.Connection:
-    path = db or DB
-    path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=10)
-    con.executescript(SCHEMA)
-    return con
+def _stamp() -> str:
+    return now().isoformat(timespec="seconds")
+
+
+@contextmanager
+def _connect():
+    """Соединение с рабочей базой: сохраняет изменения и всегда закрывается."""
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB, timeout=10)
+    try:
+        con.executescript(SCHEMA)
+        with con:
+            yield con
+    finally:
+        con.close()
 
 
 def hash_user(phone: str) -> str:
@@ -50,3 +69,48 @@ def count_outgoing(at: datetime | None = None) -> int:
     with _connect() as con:
         con.execute("INSERT INTO outgoing VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET count = count + 1", (day,))
         return con.execute("SELECT count FROM outgoing WHERE day = ?", (day,)).fetchone()[0]
+
+
+# --- состояние диалога ----------------------------------------------------
+
+def load_state(user_id: str) -> dict | None:
+    with _connect() as con:
+        row = con.execute("SELECT state FROM dialogs WHERE user_id = ?", (user_id,)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_state(user_id: str, state: dict) -> None:
+    with _connect() as con:
+        con.execute(
+            "INSERT INTO dialogs VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET state = excluded.state, "
+            "updated_at = excluded.updated_at",
+            (user_id, json.dumps(state, ensure_ascii=False), _stamp()),
+        )
+
+
+# --- заказы и оператор -----------------------------------------------------
+
+def save_order(user_id: str, total: int, payload: dict) -> int:
+    """Сохранить подтверждённый заказ для оператора. Возвращает номер заказа."""
+    with _connect() as con:
+        cur = con.execute("INSERT INTO orders (user_id, created_at, total, payload) VALUES (?, ?, ?, ?)",
+                          (user_id, _stamp(), total, json.dumps(payload, ensure_ascii=False)))
+        return cur.lastrowid
+
+
+def get_order(order_id: int) -> dict | None:
+    with _connect() as con:
+        row = con.execute("SELECT total, payload FROM orders WHERE id = ?", (order_id,)).fetchone()
+    return {"total": row[0], **json.loads(row[1])} if row else None
+
+
+def save_handoff(user_id: str, reason: str) -> int:
+    with _connect() as con:
+        return con.execute("INSERT INTO handoffs (user_id, at, reason) VALUES (?, ?, ?)",
+                           (user_id, _stamp(), reason)).lastrowid
+
+
+def log_not_found(query: str, reason: str) -> None:
+    """Неудачный запрос («пицца с ананасами»): материал для отчёта ресторану."""
+    with _connect() as con:
+        con.execute("INSERT INTO not_found (at, query, reason) VALUES (?, ?, ?)", (_stamp(), query[:300], reason))
