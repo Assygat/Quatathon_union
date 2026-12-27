@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, created_at TEXT, total INTEGER, payload TEXT
 );
 CREATE TABLE IF NOT EXISTS receipts (token TEXT PRIMARY KEY, order_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS llm_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, user_id TEXT, model TEXT,
+    prompt_tokens INTEGER, output_tokens INTEGER, outcome TEXT
+);
 CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, at TEXT, reason TEXT);
 CREATE TABLE IF NOT EXISTS not_found (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, query TEXT, reason TEXT);
 """
@@ -132,6 +136,20 @@ def save_handoff(user_id: str, reason: str) -> int:
     with _connect() as con:
         return con.execute("INSERT INTO handoffs (user_id, at, reason) VALUES (?, ?, ?)",
                            (user_id, _stamp(), reason)).lastrowid
+
+
+def log_llm(user_id: str, model: str, prompt_tokens: int, output_tokens: int, outcome: str) -> None:
+    """Каждый запрос к ИИ: по этим строкам считаем расход токенов на заказ для PDF."""
+    with _connect() as con:
+        con.execute("INSERT INTO llm_calls (at, user_id, model, prompt_tokens, output_tokens, outcome) "
+                    "VALUES (?, ?, ?, ?, ?, ?)", (_stamp(), user_id, model, prompt_tokens, output_tokens, outcome))
+
+
+def llm_stats() -> dict:
+    with _connect() as con:
+        row = con.execute("SELECT COUNT(*), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(output_tokens), 0) "
+                          "FROM llm_calls").fetchone()
+    return {"calls": row[0], "prompt_tokens": row[1], "output_tokens": row[2]}
 
 
 def log_not_found(query: str, reason: str) -> None:

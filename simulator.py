@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 from datetime import datetime
@@ -82,7 +83,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--db", default=str(DEFAULT_DB), help="база диалогов симулятора")
     ap.add_argument("-m", "--message", action="append", help="сообщение гостя; можно несколько, тогда без чата")
     ap.add_argument("--keep", action="store_true", help="продолжить прошлый диалог, а не начинать заново")
+    ap.add_argument("--no-ai", action="store_true", help="без ИИ, только правила (лимит Gemini не тратится)")
     args = ap.parse_args(argv)
+    if args.no_ai:
+        os.environ["GEMINI_API_KEY"] = ""
 
     storage.DB = Path(args.db)
     session = Session(args.user, parse_now(args.now, args.date))

@@ -1,0 +1,16 @@
+"""Общие настройки тестов: настоящий ИИ в тестах не вызывается никогда.
+
+Даже если в .env вписан GEMINI_API_KEY, тесты работают без сети и не тратят лимит.
+Тесты ИИ (test_llm.py) подставляют поддельный ответ модели через llm.transport.
+"""
+
+import pytest
+
+from app import llm
+
+
+@pytest.fixture(autouse=True)
+def no_real_ai(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr(llm, "transport", None)
+    llm.reset_cooldown()

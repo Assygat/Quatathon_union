@@ -39,6 +39,7 @@ class DialogState:
     order_id: int | None = None
     asked: list[str] = field(default_factory=list)       # что уже спрашивали: не спрашивать дважды
     turns: int = 0                      # сколько сообщений гостя обработано
+    ai_tokens: int = 0                  # токены ИИ на этот заказ: для расчёта стоимости в PDF
 
     def to_dict(self) -> dict:
         return asdict(self)

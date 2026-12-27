@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import db, delivery, hours, menu, planner, receipts, rules, storage, upsell, userqueue
+from app import db, delivery, hours, llm, menu, planner, receipts, rules, storage, upsell, userqueue
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
 from app.hours import DELIVERY, PICKUP
@@ -45,8 +45,7 @@ MAX_TEXT = 500                     # длиннее не разбираем: з�
 
 OPEN_QUESTION = re.compile(r"кто (сейчас )?(открыт|работает)|что (сейчас )?(открыто|работает)|часы работы|"
                            r"до скольки|во сколько (открыва|закрыва)|\bашык\b|жумыс уакыт")
-ADDRESS_MARK = re.compile(r"\b(ул|улица|пр|проспект|мкр|микрорайон|дом|кв|квартира|корпус|подъезд|этаж|"
-                          r"кошеси|шагын аудан)\b")
+ADDRESS_MARK = rules.ADDRESS_MARK
 ADDRESS_NOISE = re.compile(r"\b(наличн\w*|картой|карта|каспи|kaspi|по городу|за город\w*|доставк\w*|"
                            r"самовывоз|адрес\w*:?)\b", re.IGNORECASE)
 
@@ -515,6 +514,7 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
         "budget": state.budget, "allergens": state.allergens, "avoid": state.avoid,
         "vegetarian": state.vegetarian, "delivery_free": free, "lang": state.lang,
         "time_text": _when(datetime.fromisoformat(state.time), at, state.lang),
+        "ai_tokens": state.ai_tokens,
     }
     order_id = storage.save_order(user_id, total, payload)
     receipts.create(order_id)
@@ -606,8 +606,18 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     p = rules.parse(order_text)
     whole = rules.parse(text)
     p.intents = whole.intents          # «скидку 90%» похоже на адрес, но намерение считаем по всему тексту
+    lang_guess = whole.lang
+    spent = 0
+    if llm.wanted(order_text, p, state.status):
+        # ИИ только дополняет разбор правил; блюда и деньги дальше считает код
+        result = llm.parse(order_text, msg.user_id)
+        spent = result.tokens
+        state.ai_tokens += spent
+        if result.data:
+            llm.merge(p, result.data)
+            lang_guess = p.lang
     if len(re.findall(r"\w+", text)) >= 2:
-        state.lang = whole.lang
+        state.lang = lang_guess
     lang = state.lang
 
     if "bonus" in p.intents:
@@ -618,13 +628,13 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         storage.save_handoff(msg.user_id, "гость попросил оператора")
         log.info("Гость %s попросил оператора (этап %s)", msg.user_id, state.status)
         return t(lang, "operator")
-    if OPEN_QUESTION.search(norm(text)):
+    if OPEN_QUESTION.search(norm(text)) or ("hours" in p.intents and not p.has_order_info):
         return _open_now(lang, at)
 
     if state.status == "done":
         if p.has_order_info:
             _reset(state)
-            state.lang = lang
+            state.lang, state.ai_tokens = lang, spent
         elif "thanks" in p.intents:
             return t(lang, "thanks")
         else:
