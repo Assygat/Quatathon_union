@@ -114,7 +114,7 @@ def test_random_requests(seed):
         assert cheapest * people > budget      # превышение только когда иначе никак
     else:
         assert total <= budget
-        portions = sum(q * (d.serves or 1) for d, q in p.lines if d.course in menu.MAIN | menu.GROUP)
+        portions = sum(q * (d.serves or 1) for d, q in p.lines if d.course in menu.MAIN | menu.GROUP | {"суп"})  # сорпа, рамен — еда
         assert portions >= people              # основное каждому
 
 

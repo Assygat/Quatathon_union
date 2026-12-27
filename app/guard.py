@@ -26,7 +26,7 @@ from app import db, menu, templates
 
 AMOUNT = re.compile(r"(\d{1,3}(?: \d{3})*) ₸")
 LINE_QTY = re.compile(r"^- (?P<name>.+): (?P<q>\d+) × (?P<price>\d[\d ]*) ₸ = (?P<sum>\d[\d ]*) ₸\s*$", re.M)
-LINE_ONE = re.compile(r"^- (?P<name>.+) - (?P<price>\d[\d ]*) ₸\s*$", re.M)
+LINE_ONE = re.compile(r"^(?:\d{1,2} )?- (?P<name>.+) - (?P<price>\d[\d ]*) ₸\s*$", re.M)   # «1 - Плов, AFSONA - 3 390 ₸»
 TOTAL = re.compile(r"Итого: (\d[\d ]*) ₸|Барлығы: (\d[\d ]*) ₸")
 HEADER = re.compile(r"^(?P<restaurant>[^\n:-][^\n:]*):$", re.M)
 SKIP_KEYS = {"spice_warning"}   # начинается с {name}: совпала бы с любой строкой «Время: …»
@@ -131,6 +131,10 @@ def check(text: str, computed: list[int] | set[int] | None = None) -> list[str]:
         if m.group("restaurant") in names:
             mentioned.add(m.group("restaurant"))
 
+    def lookup(name: str) -> bool:
+        """«- Плов, AFSONA - 3 390 ₸» — вариант из поиска, а не строка набора: в «Итого» не входит."""
+        return any(name.endswith(", " + r) for r in names)
+
     def known(name: str, price: int) -> str | None:
         restaurant = None
         for r in names:                      # строка поиска: «- Пицца, Wok Point - 2 690 ₸»
@@ -146,6 +150,7 @@ def check(text: str, computed: list[int] | set[int] | None = None) -> list[str]:
         return None
 
     events = []                          # (позиция, «строка» или «итог», сумма)
+    line_sums: list[int] = []
     for m in LINE_QTY.finditer(text):
         price, q, total = _num(m["price"]), int(m["q"]), _num(m["sum"])
         if price * q != total:
@@ -157,14 +162,17 @@ def check(text: str, computed: list[int] | set[int] | None = None) -> list[str]:
         price = _num(m["price"])
         if problem := known(m["name"], price):
             problems.append(problem)
-        events.append((m.start(), "line", price))
+        if lookup(m["name"]):
+            line_sums.append(price)
+        else:
+            events.append((m.start(), "line", price))
     for line in text.splitlines():
-        if line.startswith("- ") and "₸" in line and not (LINE_QTY.match(line) or LINE_ONE.match(line)):
+        if re.match(r"(?:\d{1,2} )?- ", line) and "₸" in line and not (LINE_QTY.match(line) or LINE_ONE.match(line)):
             problems.append(f"непонятная строка с ценой: «{line}»")
 
     # Каждое «Итого» равно сумме строк набора над ним (в одном ответе бывает новый набор и сразу итог заказа)
     events += [(m.start(), "total", _num(m.group(1) or m.group(2))) for m in TOTAL.finditer(text)]
-    running, line_sums = 0, []
+    running = 0
     for _, kind, value in sorted(events):
         if kind == "line":
             running += value

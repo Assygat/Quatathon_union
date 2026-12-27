@@ -30,7 +30,7 @@ from typing import Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from app import db, rules, storage
+from app import db, rules, storage, wants
 from app.config import settings
 from app.menu import CUISINES
 from app.rules import ALLERGEN_WORDS, Parsed
@@ -284,15 +284,16 @@ def parse(text: str, user_id: str = "") -> Result:
 
 # --- ИИ дополняет правила ----------------------------------------------------
 
-def _stem(word: str) -> str | None:
-    word = norm(word)
-    if rules._first_match(word, rules.CUISINE_PATTERNS) and not rules._dish_words(word)[0]:
-        return None           # «азиатское» — это кухня, а не блюдо
-    found, _ = rules._dish_words(word)
+def _items(dish: str) -> list[dict]:
+    """Блюдо, которое назвал ИИ, в том же виде, что у правил. «Азиатское» — это кухня, а не блюдо."""
+    text = norm(dish)
+    found, _ = wants.parse_items(text, rules.RESTAURANTS)
     if found:
-        return found[0]
-    first = re.findall(r"[а-яa-z]{4,}", word)
-    return first[0][:max(4, len(first[0]) - 2)] if first else None
+        return found
+    if rules._first_match(text, rules.CUISINE_PATTERNS):
+        return []
+    item = wants.generic_item(text)
+    return [item] if item else []
 
 
 def merge(p: Parsed, ai: AIParse) -> Parsed:
@@ -318,7 +319,9 @@ def merge(p: Parsed, ai: AIParse) -> Parsed:
     p.avoid += [a for a in ai.avoid if a not in p.avoid and a not in p.allergens]
     p.vegetarian = p.vegetarian or ai.vegetarian
     p.kids = p.kids or ai.kids
-    if not p.dish_words and ai.intent in ("order", "dish_question"):
-        stems = [s for s in (_stem(d) for d in ai.dishes) if s]
-        p.dish_words = list(dict.fromkeys(stems))[:3]
+    if not p.items and not p.menu_id and ai.intent in ("order", "dish_question"):
+        for dish in ai.dishes:
+            p.items += _items(dish)
+        p.items = p.items[:4]
+        p.dish_words = [i["key"] or i["said"] for i in p.items]
     return p

@@ -1,0 +1,282 @@
+"""Ошибки из ручной проверки 27.12 (CLAUDE.md §9): каждая закрыта диалогом целиком, без ИИ."""
+
+import re
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app import engine, hours, menu, rules, storage  # noqa: E402
+from app.channels.base import IncomingMessage  # noqa: E402
+from app.state import DialogState  # noqa: E402
+from app.text import has_kz_letters  # noqa: E402
+
+AT = datetime(2026, 12, 28, 14, 0, tzinfo=hours.TZ)
+
+
+@pytest.fixture(autouse=True)
+def runtime_db(monkeypatch, tmp_path):
+    monkeypatch.setattr(storage, "DB", tmp_path / "runtime.db")
+
+
+class Guest:
+    def __init__(self, user="guest", at=AT):
+        self.user, self.at, self.n = user, at, 0
+        self.last = None
+
+    def __call__(self, text: str) -> str:
+        self.n += 1
+        self.last = engine.handle_reply(IncomingMessage("test", f"{self.user}-{self.n}", self.user, text), at=self.at)
+        return self.last.text
+
+    @property
+    def state(self) -> DialogState:
+        return DialogState.from_dict(storage.load_state(self.user))
+
+    def cart(self) -> dict[str, int]:
+        return {menu.get(i).name: q for i, q in self.state.cart}
+
+    def finish(self, *messages: str) -> str:
+        r = ""
+        for m in messages:
+            r = self(m)
+        assert self.state.status == "done", r
+        return r
+
+
+def ask_budget(reply: str) -> bool:
+    return bool(re.search(r"на какую сумму|бюджет\?|сколько вас и", reply.lower()))
+
+
+# --- 1. Названное блюдо держим до конца, количество, получение и время не теряем ---------
+
+def test_plov_and_tea_then_two_then_not_spicy_keeps_plov_to_the_end():
+    g = Guest()
+    r = g("хочу плов и чай")
+    assert "1 - Плов чайханский, AFSONA - 3 390 ₸" in r              # вариантов несколько: выбор
+    r = g("двое")
+    assert g.cart() == {"Плов чайханский": 2}                         # гость не выбрал: взяли первый и сказали
+    assert "Пока взял «Плов чайханский»" in r and "Taksim" not in r
+    r = g("без острого")
+    assert g.cart() == {"Плов чайханский": 2} and "Taksim" not in r
+    g.finish("самовывоз", "как можно скорее, наличные, нет", "да")
+    order = storage.get_order(g.state.order_id)
+    assert [i["name"] for i in order["items"]] == ["Плов чайханский"] and order["items"][0]["qty"] == 2
+
+
+def test_doner_two_pieces_pickup_in_two_hours_keeps_everything():
+    g = Guest()
+    r = g("донер с курицей 2 шт самовывоз через 2 часа")
+    assert "1 - Сэндвич-донер курица, Taksim Fast Food - 1 590 ₸" in r
+    assert "2 - Донер из курицы, Taksim Fast Food - 2 890 ₸" in r
+    r = g("2")
+    assert g.cart() == {"Донер из курицы": 2}
+    assert g.state.method == "pickup"
+    assert datetime.fromisoformat(g.state.time) == AT + timedelta(hours=2)
+    assert not ask_budget(r) and "Напишите время" not in r            # известное не переспрашиваем
+    r = g("наличные, нет")
+    assert "Проверьте заказ" in r and "сегодня в 16:00" in r and "2 × 2 890 ₸ = 5 780 ₸" in r
+    g.finish("да")
+
+
+def test_pizza_three_pieces_and_cola_keeps_quantity_and_cola():
+    g = Guest()
+    g("пицца 3 штуки и кола")
+    r = g("1")
+    assert g.cart() == {"Пицца «Маргарита»": 3, "Кока-Кола": 1}
+    assert {menu.get(i).restaurant for i, _ in g.state.cart} == {"Taksim Fast Food"}
+    assert "Пицца «Маргарита»: 3 × 2 690 ₸ = 8 070 ₸" in r and "Итого: 9 020 ₸" in r
+    assert not ask_budget(r)
+    g.finish("самовывоз", "как можно скорее, картой, нет", "да")
+
+
+def test_exact_dish_and_quantity_is_ordered_without_budget_question():
+    g = Guest()
+    r = g("плов праздничный 2 порции, самовывоз")
+    assert g.cart() == {"Плов праздничный": 2}
+    assert not ask_budget(r) and "Под «" not in r
+    assert g.state.status == "details"
+
+
+def test_named_dish_survives_budget_and_people_change():
+    g = Guest()
+    g("хочу лагман сомян из AFSONA")
+    g("нас трое, до 15000")
+    assert "Лагман сомян" in g.cart()
+    g("нет, нас четверо")
+    assert "Лагман сомян" in g.cart() and g.state.people == 4
+
+
+def test_guest_can_drop_named_dish():
+    g = Guest()
+    g("хочу плов праздничный и айран турецкий, двое")
+    assert g.cart() == {"Плов праздничный": 2, "Айран турецкий": 2}
+    g("не надо айран")
+    assert g.cart() == {"Плов праздничный": 2}
+
+
+# --- 2. Несколько подходящих блюд: варианты с номерами -------------------------------
+
+def test_several_matches_are_numbered_and_chosen_by_number_or_name():
+    g = Guest()
+    r = g("хочу плов")
+    lines = re.findall(r"^(\d) - (.+) - [\d ]+ ₸$", r, re.M)
+    assert [n for n, _ in lines] == ["1", "2", "3", "4"]
+    assert [label for label, _ in g.last.options][:2] == ["Плов чайханский, AFSONA", "Плов, Afsona Family"]
+    assert g.last.whatsapp_text.count("1 - ") == 1                     # в WhatsApp номера не дублируются
+    g("праздничный")
+    assert g.state.want[0]["id"] == "MK301"
+    h = Guest("h")
+    h("хочу плов")
+    h("2")
+    assert h.state.want[0]["id"] == "MK445"
+
+
+# --- 3. Блюда из двух ресторанов: один ресторан за раз -----------------------------
+
+def test_two_restaurants_asks_where_to_start_and_remembers_second():
+    g = Guest()
+    r = g("плов из Afsona и чизкейк из NAN")
+    assert "из одного ресторана за раз" in r and "С какого начать?" in r
+    assert "1 - AFSONA: плов" in r and "2 - NAN Cakes&Bakes: чизкейк" in r
+    assert g.state.cart == []
+    g("2")                                                               # начинаем с NAN
+    assert g.state.restaurant == "NAN Cakes&Bakes"
+    g("ЧИЗКЕЙК МАЛИНА, NAN Cakes&Bakes")                                 # кнопка варианта
+    g("1")                                                               # «Сколько порций?» — 1
+    assert g.cart() == {"ЧИЗКЕЙК МАЛИНА": 1}
+    r = g.finish("самовывоз", "как можно скорее, наличные, нет", "да")
+    assert "Следующим заказом можно оформить: плов (AFSONA)" in r
+
+
+# --- 4. Язык по всей фразе: NAN, Sarqyt, Afsona — названия -----------------------------
+
+@pytest.mark.parametrize("text", ["плов из Afsona и торт из NAN", "хочу что-нибудь из Sarqyt", "манты из афсоны"])
+def test_restaurant_names_are_not_kazakh_words(text):
+    assert rules.parse(text).lang == "ru"
+
+
+def test_kazakh_phrase_with_restaurant_name_is_still_kazakh():
+    assert rules.parse("Sarqyt-тан бешбармак керек, екі адамға").lang == "kk"
+
+
+def test_plov_from_afsona_and_cake_from_nan_answers_in_russian_about_both():
+    g = Guest()
+    r = g("плов из Afsona и торт из NAN")
+    assert not has_kz_letters(r) and "Жиынтық" not in r
+    assert "В меню NAN Cakes&Bakes такого нет: «торт»" in r            # про торт не молчим
+    assert "Вместо этого в NAN Cakes&Bakes есть:" in r and "Traveler's Coffee" in r
+    assert "Плов чайханский, AFSONA" in r
+    assert g.state.lang == "ru"
+
+
+# --- 5. «один», «на одного», «для себя» — один человек -----------------------------------
+
+@pytest.mark.parametrize("text", ["стол номер 5, до 5000, один", "хочу похудеть, один, 4000", "на одного до 4000",
+                                  "для себя, до 3000", "я одна, до 5000", "один человек, 4000"])
+def test_one_person_words(text):
+    assert rules.parse(text).people == 1
+
+
+@pytest.mark.parametrize("text", ["стол номер 5, до 5000, один", "хочу похудеть, один, 4000"])
+def test_one_person_gets_set_without_asking_people_again(text):
+    g = Guest()
+    r = g(text)
+    assert "Сколько вас" not in r
+    assert "Набор на 1 чел.:" in r and g.state.people == 1
+    g.finish("самовывоз", "как можно скорее, наличные, нет", "да")
+
+
+def test_one_doner_is_quantity_not_people():
+    p = rules.parse("один донер из курицы")
+    assert p.people is None and p.items[0]["qty"] == 1
+
+
+# --- 6. Аллергия: сразу предупреждаем, если ингредиент в названном блюде ---------------------
+
+def test_fish_allergy_and_tom_yum_is_warned_and_fish_versions_not_offered():
+    g = Guest()
+    r = g("аллергия на рыбу, хочу том ям")
+    assert "«Том-ям чикен», «Том-ям» указано: рыба" in r
+    assert "указаны морепродукты" in r
+    options = [label for label, _ in g.last.options]
+    assert options and not any(label.startswith(("Том-ям чикен", "Том-ям,")) for label in options)
+    g("1")
+    r = g("один")
+    dish = menu.get(g.state.cart[0][0])
+    assert "рыба" not in dish.mentions
+    assert "Полного состава у меня нет" in r
+    g.finish("самовывоз", "как можно скорее, наличные, нет", "да")
+
+
+def test_allergy_after_choice_removes_dish_and_says_why():
+    g = Guest()
+    g("хочу жареный рис с курицей из Wok Point, двое")
+    assert "Жареный рис с курицей" in g.cart()
+    r = g("у меня аллергия на яйца")
+    assert "«Жареный рис с курицей» не подходит под ваши ограничения (яйца)" in r
+
+
+# --- 7. Чего нет в ресторане: говорим и предлагаем замену из базы ----------------------------
+
+def test_tea_in_afsona_is_missing_and_replaced_from_afsona_drinks():
+    g = Guest()
+    r = g("хочу плов и чай в AFSONA")
+    assert "В меню AFSONA такого нет: «чай»" in r
+    block = r.split("Вместо этого в AFSONA есть:")[1]
+    offered = re.findall(r"^- (.+), AFSONA - [\d ]+ ₸$", block, re.M)
+    drinks = {d.name for d in menu.all_dishes() if d.restaurant == "AFSONA" and d.course == "напиток"}
+    assert offered and set(offered) <= drinks
+    assert "Айс-ти персик-манго" in offered
+    assert "Traveler's Coffee" in r
+    r = g("1")                                                           # плов чайханский
+    assert "Сколько порций?" in r
+    g("2")
+    assert g.cart() == {"Плов чайханский": 2}
+    g("и айс-ти ягодный 2 шт")                                           # замену добавляем из того же ресторана
+    assert g.cart() == {"Плов чайханский": 2, "Айс-ти ягодный": 2}
+
+
+def test_pizza_in_sarqyt_is_honest_no_with_real_pizza():
+    g = Guest()
+    r = g("Хочу пиццу с ананасами из Sarqyt")
+    assert "В меню Sarqyt такого нет: «пиццу с ананасами»" in r
+    assert "Пицца «Маргарита», Wok Point - 2 690 ₸" in r
+    assert g.state.restaurant is None                                   # Sarqyt был нужен только для пиццы
+
+
+# --- 8. Выбор ресторана объясняем; без кухни не всегда Taksim, два разных ресторана -------------
+
+def test_without_cuisine_two_different_restaurants_and_not_always_taksim():
+    first = set()
+    for n in range(12):
+        g = Guest(f"guest-{n}")
+        r = g("нас двое, до 8000")
+        main = menu.get(g.state.cart[0][0]).restaurant
+        first.add(main)
+        assert "Кухню вы не назвали, поэтому даю два разных ресторана" in r
+        alt = re.search(r"Ещё вариант: (.+?) \(", r).group(1)
+        assert alt != main
+    assert len(first) >= 3 and first != {"Taksim Fast Food"}
+
+
+def test_same_guest_keeps_restaurant_when_set_is_rebuilt():
+    g = Guest("stable")
+    g("нас двое, до 8000")
+    before = menu.get(g.state.cart[0][0]).restaurant
+    g("без острого")
+    assert menu.get(g.state.cart[0][0]).restaurant == before
+
+
+@pytest.mark.parametrize("text, reason", [
+    ("азиатское, нас двое, до 7000", "Это ваша кухня"),
+    ("нас двое, до 9000, Sarqyt", "Это ресторан, который вы выбрали"),
+    ("детское меню, нас трое, до 9000", "Здесь есть детское меню"),
+    ("хочу лагман сомян из AFSONA, двое, до 12000", "Выбрал его, потому что здесь есть то, что вы назвали"),
+])
+def test_every_proposal_explains_restaurant(text, reason):
+    r = Guest()(text)
+    assert "Под «" not in r, r
+    assert reason in r

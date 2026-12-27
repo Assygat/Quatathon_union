@@ -162,7 +162,10 @@ def test_open_at_09_30():
 
 
 def test_night_order_is_preorder():
-    r = Chat("03:00")("хочу плов, нас двое, до 8000")
+    chat = Chat("03:00")
+    r = chat("хочу плов, нас двое, до 8000")
+    assert "1 - Плов чайханский, AFSONA - 3 390 ₸" in r          # плова несколько: сначала выбор
+    r = chat("1")
     assert "предзаказ" in r
 
 
@@ -316,7 +319,8 @@ def test_something_up_to_5000_asks_then_proposes():
 def test_named_dish_is_in_set():
     chat = Chat()
     chat("хочу плов, нас двое, до 8000")
-    assert any("плов" in d.name.lower() for d, _ in chat.cart())
+    chat("3")
+    assert any(d.name == "Плов праздничный" for d, _ in chat.cart())
 
 
 # --- зона доставки всегда со слов гостя ------------------------------------

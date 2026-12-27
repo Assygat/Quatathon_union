@@ -57,6 +57,8 @@ def _add(lines: list[tuple[Dish, int]], dish: Dish) -> None:
 def _mains(restaurant: str, filters: dict, kids: bool) -> list[Dish]:
     courses = menu.MAIN | ({"детское"} if kids else set())
     cats = menu.CUISINES.get(filters.get("cuisine") or "", {}).get(restaurant)
+    if not filters.get("cuisine"):   # «из Sarqyt что-нибудь»: кухню не назвали, берём кухни ресторана
+        cats = set().union(*(c.get(restaurant) or set() for c in menu.CUISINES.values()))
     if cats and "Супы" in cats:   # сорпа, кеспе, рамен: в этих кухнях суп — полноценная еда
         courses = courses | {"суп"}
     found = menu.search(restaurant=restaurant, courses=courses, real_main=True, **filters)
@@ -70,14 +72,18 @@ def is_menu_id(word: str) -> bool:
 
 
 def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = None, no_spicy: bool = False,
-         allergens=(), avoid=(), vegetarian: bool = False, kids: bool = False, must=()) -> Plan | None:
+         allergens=(), avoid=(), vegetarian: bool = False, kids: bool = False, must=(),
+         spicy_first: bool = False) -> Plan | None:
     """Набор для people человек не дороже budget. None, если в ресторане
-    нет ни одного подходящего основного блюда. must: начала названий блюд,
-    которые гость назвал сам («плов»): одно такое блюдо кладём первым."""
+    нет ни одного подходящего основного блюда. must: блюда, которые гость назвал сам,
+    в виде (id, количество или None[, можно меньше]): их кладём первыми.
+    spicy_first: гость прямо просил острое — острые блюда берём раньше остальных."""
     if people < 1 or budget < 0:
         raise ValueError("Нужно хотя бы 1 человек и неотрицательный бюджет")
     filters = dict(cuisine=cuisine, no_spicy=no_spicy, allergens=allergens, avoid=avoid, vegetarian=vegetarian)
     mains = _mains(restaurant, filters, kids)
+    if spicy_first:
+        mains.sort(key=lambda d: not d.spicy)
     if not mains:
         return None
     result = Plan(restaurant, people, budget)
@@ -91,7 +97,29 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
 
     remaining, portions, used = budget, people, set()
 
-    # 1. Блюда на компанию
+    # 1. Блюда, которые гость назвал сам: кладём как есть, любого раздела; порции засчитываем только за еду
+    for dish_id, qty, *flex in must:
+        d = menu.get(dish_id)
+        if d is None or d.restaurant != restaurant or d.id in used:
+            continue
+        if d not in menu.search(restaurant=restaurant, **{**filters, "cuisine": None}):
+            continue
+        n = qty or 1
+        counts = d.course in menu.MAIN | menu.GROUP or d.course == "суп"
+        cover = lambda n: min(portions, n * (d.serves if d.serves and d.serves > 1 else 1)) if counts else 0
+        fits = lambda n: d.price * n <= remaining - cheapest.price * max(portions - cover(n), 0)
+        while flex and flex[0] and n > 1 and not fits(n):
+            n -= 1          # «каждому по бургеру» не влезает в бюджет: берём сколько влезает
+        if not fits(n):
+            continue
+        covered = cover(n)
+        for _ in range(n):
+            _add(result.lines, d)
+        used.add(d.id)
+        remaining -= d.price * n
+        portions -= covered
+
+    # 1а. Блюда на компанию
     if people >= 4:
         fair_per_person = budget / people
         group = [d for d in menu.search(restaurant=restaurant, courses=menu.GROUP | menu.MAIN, **filters)
@@ -104,35 +132,6 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
                 remaining -= g.price
                 portions -= g.serves
 
-    # 1а. Блюдо, которое гость назвал сам
-    for stem in must:
-        if is_menu_id(stem):
-            # блюдо с сайта кладём как есть, любого раздела; порцию засчитываем только за еду
-            d = menu.get(stem)
-            counts = d is not None and (d.course in menu.MAIN | menu.GROUP or d.course == "суп")
-            reserve = cheapest.price * max(portions - (1 if counts else 0), 0)
-            if (d is not None and d.restaurant == restaurant and d.id not in used
-                    and d.price <= remaining - reserve
-                    and d in menu.search(restaurant=restaurant, **{**filters, "cuisine": None})):
-                _add(result.lines, d)
-                used.add(d.id)
-                remaining -= d.price
-                if counts:
-                    portions -= d.serves if d.serves and d.serves <= portions else 1
-            continue
-        if portions <= 0:
-            break
-        named = [d for d in menu.search(restaurant=restaurant, courses=menu.MAIN | menu.GROUP | {"суп"},
-                                        name_words=[stem], **{**filters, "cuisine": None})
-                 if d.id not in used and d.price <= remaining - cheapest.price * (portions - 1)]
-        named = [d for d in named if not d.ask_operator] or named
-        if named:
-            dish = min(named, key=lambda d: (d.price, d.id))
-            _add(result.lines, dish)
-            used.add(dish.id)
-            remaining -= dish.price
-            portions -= dish.serves if dish.serves and dish.serves <= portions else 1
-
     # 2. Основное каждому
     pool = max(remaining * MAIN_SHARE, cheapest.price * portions)
     spent = 0
@@ -142,7 +141,7 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
         fresh = [d for d in mains if d.id not in used and d.price <= limit]
         pick_from = fresh or [d for d in mains if d.price <= limit] or [cheapest]
         # суп берём, только если основное блюдо не помещается в долю
-        dish = max(pick_from, key=lambda d: (d.course != "суп", d.price, -mains.index(d)))
+        dish = max(pick_from, key=lambda d: (d.course != "суп", spicy_first and d.spicy, d.price, -mains.index(d)))
         _add(result.lines, dish)
         used.add(dish.id)
         spent += dish.price

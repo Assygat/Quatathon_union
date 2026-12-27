@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app import delivery
+from app import delivery, wants
 from app.text import has_kz_letters, norm
 
 # --- числа словами ---------------------------------------------------------
@@ -41,7 +41,7 @@ RESTAURANTS = [
     ("Taksim Fast Food", r"taksim|таксим"),
     ("Wok Point", r"wok ?point|вок ?поинт|вок-поинт"),
     ("Friday", r"friday|фрайд[еэ]й|фрид[еэ]й"),
-    ("NAN Cakes&Bakes", r"nan cakes|cakes|нан к[еэ]йкс|к[еэ]йкс"),
+    ("NAN Cakes&Bakes", r"nan cakes|cakes|\bnan\b|нан к[еэ]йкс|к[еэ]йкс"),
     ("Sarqyt", r"sarqyt|sarkyt|саркыт|сарыкт"),
     ("Traveler's Coffee", r"traveler|тр[эеa]вел[еэ]р|травел[еэ]р"),
 ]
@@ -52,9 +52,6 @@ ALLERGEN_WORDS = [
     ("глютен", r"глютен|пшениц|\bмук"), ("соя", r"\bсо[яиюе]\b|соев"), ("кунжут", r"кунжут"),
     ("лук", r"\bлук|пияз"), ("чеснок", r"чеснок|чесноч"), ("грибы", r"гриб"),
 ]
-DISH_STEMS = ["пицц", "бургер", "плов", "лагман", "манты", "донер", "дурум", "рамен", "шашлык", "бешбармак",
-              "ролл", "суши", "паст", "лапш", "суп", "салат", "пиде", "кебаб", "самс", "сорп", "куырдак",
-              "стейк", "омлет", "блин", "сырник", "торт", "десерт", "пахлав", "кофе", "чай", "лимонад"]
 
 YES_WORDS = {"да", "ага", "угу", "ок", "окей", "оке", "хорошо", "давай", "давайте", "конечно", "верно", "правильно",
              "подтверждаю", "оформляй", "оформляйте", "оформите", "оформи", "согласен", "согласна", "годится",
@@ -66,10 +63,11 @@ NO_WORDS = {"нет", "неа", "жок", "no", "отмена", "не надо",
 KZ_MARKERS = {"маган", "адамга", "адам", "керек", "бирдене", "иа", "жок", "рахмет", "тамак", "бар ма", "кала",
               "жеткиз", "жеткизу", "алып", "мын", "емес", "ащы", "аши", "балага", "канша", "кешке", "сагат",
               "бизге", "биз", "ушин", "болады", "жарайды", "салем", "калай", "кандай", "ыстык", "тагам", "киси",
-              "еки", "уш", "торт"}
+              "еки", "уш"}       # «торт» не маркер: по-русски это десерт
 RU_MARKERS = {"хочу", "нас", "до", "без", "на", "что", "нибудь", "можно", "пожалуйста", "доставка", "человек",
               "острого", "острое", "сколько", "мне", "нам", "привет", "здравствуйте", "есть", "какой", "будет",
-              "давай", "надо", "нужно", "заказ", "двое", "трое", "троих", "двоих", "азиатское"}
+              "давай", "надо", "нужно", "заказ", "двое", "трое", "троих", "двоих", "азиатское", "из", "и",
+              "или", "для", "штук", "шт", "один", "одна", "хочется", "привезите", "закажу"}
 
 
 # Признаки адреса: такие куски сообщения не считаем заказом и не отправляем в ИИ
@@ -96,6 +94,8 @@ class Parsed:
     cuisine: str | None = None
     restaurant: str | None = None
     spicy_ok: bool | None = None
+    want_spicy: bool = False            # просит именно острое, а не «острое можно»
+    portions: int | None = None         # «2 порции» без названия блюда
     yes: bool | None = None
     method: str | None = None
     time: TimeReq | None = None
@@ -110,17 +110,24 @@ class Parsed:
     choice: int | None = None
     diet_table: int | None = None
     menu_id: str | None = None          # «Хочу из меню: … (MK063)» — кнопка «Заказать» на сайте
+    items: list[dict] = field(default_factory=list)      # названные блюда с количеством (wants.parse_items)
+    remove: list[str] = field(default_factory=list)      # «без плова», «не надо колу»
     intents: set[str] = field(default_factory=set)
 
     @property
     def has_order_info(self) -> bool:
         return any(v is not None for v in (self.budget, self.people, self.cuisine, self.restaurant, self.spicy_ok)) \
-            or bool(self.allergens or self.avoid or self.vegetarian or self.kids or self.dish_words or self.menu_id)
+            or bool(self.allergens or self.avoid or self.vegetarian or self.kids or self.dish_words or self.menu_id
+                    or self.items or self.remove or self.portions)
 
 
 # --- отдельные распознаватели ---------------------------------------------
 
 def _lang(raw: str, t: str) -> str:
+    """Язык по всей фразе. Названия ресторанов (NAN, Sarqyt, Afsona) — не казахские слова: их убираем."""
+    for _, pattern in RESTAURANTS:
+        t = re.sub(pattern, " ", t)
+        raw = re.sub(pattern, " ", raw, flags=re.IGNORECASE)
     words = set(re.findall(r"[a-zа-я]+", t))
     kz = len(words & KZ_MARKERS - {"салем"})   # «Сәлем» говорят и русскоязычные гости
     kz += sum(1 for w in raw.lower().split() if has_kz_letters(w) and norm(w).strip(",.!") != "салем")
@@ -171,7 +178,9 @@ def _people(t: str) -> tuple[int | None, str]:
         n = int(word) if word.isdigit() else RU_PEOPLE.get(word) or KZ_NUM.get(word)
         if n and 0 < n <= 200:
             return n, t[:m.start()] + " " + t[m.end():]
-    if re.search(r"\b(мне одному|мне одной|для себя|я один|я одна|на одного|на одну персону)\b", t):
+    if re.search(r"\b(мне одному|мне одной|для себя|я один|я одна|на одного|на одну персону|для одного|"
+                 r"одному|озиме|бир адамга|оз[иы]ме гана)\b", t) \
+            or re.search(r"(?:^|,)\s*(?:я\s+)?(?:один|одна|одна персона|один человек)\s*(?:,|$)", t):
         return 1, t
     return None, t
 
@@ -195,6 +204,9 @@ _WORD_THOUSANDS = re.compile(r"\b(" + "|".join(list(KZ_NUM) + list(RU_THOUSANDS)
 def _budget(t: str) -> tuple[int | None, bool]:
     # «бес мың», «пять тысяч» → «5000»
     t = _WORD_THOUSANDS.sub(lambda m: f"{(KZ_NUM.get(m.group(1)) or RU_THOUSANDS[m.group(1)]) * 1000} тг", t)
+    # «тысяч 5», «мың 10»: число после слова
+    t = re.sub(r"\b(?:тысяч\w*|тыщ\w*|мын\w*)\s+(\d{1,3})\b(?!\s*(?:чел|адам|шт|порци))",
+               lambda m: f"{int(m.group(1)) * 1000} тг", t)
     best = None
     for m in _AMOUNT.finditer(t):
         num = m.group("num")
@@ -251,14 +263,9 @@ def _restrictions(t: str) -> tuple[list[str], list[str]]:
     return allergens, avoid
 
 
-def _dish_words(t: str) -> tuple[list[str], list[str]]:
-    dishes = [s for s in DISH_STEMS if re.search(r"\b" + s, t)]
-    extras = []
-    if dishes:
-        for word in re.findall(r"\bс[о]?\s+([а-я]{4,})", t):
-            if not re.search(r"собой|острым|перцем", word):
-                extras.append(word[:max(4, len(word) - 3)])
-    return dishes, extras
+def rest_for_items(t: str, rest: str) -> str:
+    """Текст для поиска блюд: без времени и числа людей («через 2 часа» — не 2 порции)."""
+    return rest if rest.strip() else t
 
 
 def _intents(t: str) -> set[str]:
@@ -284,6 +291,10 @@ def _intents(t: str) -> set[str]:
         found.add("profile_show")
     if re.search(r"\bзапомни|есте сакта|сактап кой", t):
         found.add("profile_save")
+    if re.search(r"(?:сколько|стоимост|цена|почем|бесплатн|до скольки|во сколько|когда|есть ли|работает)\b.*доставк|"
+                 r"доставк\w*\b.*(?:сколько|стоит|стоимост|бесплатн|до скольки|работает)|"
+                 r"жеткизу\w*\s+(?:канша|кашан|бар ма|тегин)", t):
+        found.add("delivery_info")
     if re.search(r"спасибо|рахмет|благодарю", t):
         found.add("thanks")
     if re.search(r"\bменю\b|что есть|что у вас есть|не бар", t):
@@ -301,6 +312,12 @@ def parse(text: str) -> Parsed:
     p.cuisine = _first_match(t, CUISINE_PATTERNS)
     p.restaurant = _first_match(t, RESTAURANTS)
     p.spicy_ok = _spicy(t)
+    p.want_spicy = p.spicy_ok is True and bool(re.search(
+        r"(?:хочу|хочется|есть|давай\w*|люблю|нужно|что-нибудь|что-то|чего-нибудь|по)\s+(?:\w+\s+)?остр|"
+        r"поостр|остреньк|остр\w*\s+(?:блюд|хочу|пожалуйста)|а[шщ][иы]\w*\s+(?:\w+\s+)?(?:керек|бар|бер)", t))
+    m = re.fullmatch(r"\s*(?:на\s+)?(\d{1,2})\s*(?:порци\w*|шт\w*\.?|штук\w*|дана)\s*", t)
+    if m:
+        p.portions = int(m.group(1))
     p.yes = _yes_no(t)
     if re.search(r"доставк|привез|привоз|курьер|жеткиз|\bна дом\b|delivery", t):
         p.method = "delivery"
@@ -312,9 +329,12 @@ def parse(text: str) -> Parsed:
     elif re.search(r"карт|kaspi|каспи|перевод|\bqr\b|онлайн", t):
         p.payment = "card"
     p.allergens, p.avoid = _restrictions(t)
-    p.vegetarian = bool(re.search(r"вегетариан|веган|без мяса|ет жок|етсиз|постн", t))
+    # \b обязателен: «Сәлеметсіз бе» содержит «етсіз», но это приветствие, а не «без мяса»
+    p.vegetarian = bool(re.search(r"вегетариан|веган|без мяса|\bет жок|\bетсиз|\bпостн", t))
     p.kids = bool(re.search(r"детск|реб[её]н|для детей|\bдети\b|балага|балалар|\bбала\b|kids", t))
-    p.dish_words, p.extra_words = _dish_words(t)
+    p.items, p.remove = wants.parse_items(rest_for_items(t, rest), RESTAURANTS)
+    p.dish_words = [i["key"] for i in p.items]
+    p.extra_words = p.items[0]["words"] if p.items else []
     if re.fullmatch(r"\s*(\d)\s*[.)]?\s*", t):
         p.choice = int(t.strip()[0])
     m = re.search(r"стол\w*\s*(?:№|номер|n)?\s*(\d{1,2})", t)

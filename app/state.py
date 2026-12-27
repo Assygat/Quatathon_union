@@ -17,12 +17,15 @@ class DialogState:
     budget_pp: int | None = None        # «по 2 000 на человека», пока не знаем, сколько людей
     people: int | None = None
     spicy_ok: bool | None = None        # None: не спрашивали; False: без острого
+    want_spicy: bool = False            # «есть что-нибудь острое?»: острое ставим первым
     allergens: list[str] = field(default_factory=list)   # орехи, молочное, ...
     avoid: list[str] = field(default_factory=list)       # вкус: «без лука»
     vegetarian: bool = False
     kids: bool = False
     restaurant: str | None = None
-    want: list[str] = field(default_factory=list)        # блюда, которые гость назвал сам: «плов»
+    want: list[dict] = field(default_factory=list)       # блюда, которые гость назвал сам (wants.parse_items)
+    choosing: dict | None = None        # ждём выбора: {"kind": "dish", "idx", "ids"} или {"kind": "restaurant"}
+    later: list[str] = field(default_factory=list)       # блюда из второго ресторана: оформим следующим заказом
     cart: list[list] = field(default_factory=list)       # [[id, qty], ...]
     over_budget: bool = False           # набор дороже бюджета (честно сказали гостю)
     method: str | None = None           # "delivery" или "pickup"
@@ -54,4 +57,6 @@ class DialogState:
         if not data:
             return cls()
         known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in known})
+        data = {k: v for k, v in data.items() if k in known}
+        data["want"] = [w for w in data.get("want", []) if isinstance(w, dict)]   # старый формат: строки
+        return cls(**data)

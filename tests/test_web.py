@@ -7,7 +7,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import engine, storage  # noqa: E402
+from datetime import datetime
+
+from app import engine, hours, storage  # noqa: E402
 from app.channels import web  # noqa: E402
 from app.main import app  # noqa: E402
 from app.state import DialogState  # noqa: E402
@@ -19,6 +21,7 @@ CASE = "Сәлем! Хочу что-нибудь азиатское, нас дв
 @pytest.fixture(autouse=True)
 def setup(monkeypatch, tmp_path):
     monkeypatch.setattr(storage, "DB", tmp_path / "runtime.db")
+    monkeypatch.setattr(hours, "now", lambda: datetime(2026, 12, 28, 14, 0, tzinfo=hours.TZ))   # не зависим от часов
     # в обычных тестах лимит не мешает; отдельные тесты проверяют настоящий
     monkeypatch.setattr(web, "per_session", web.RateLimiter(per_minute=1000))
     monkeypatch.setattr(web, "per_ip", web.RateLimiter(per_minute=1000))

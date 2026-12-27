@@ -153,7 +153,8 @@ def test_restrictions():
 
 def test_dish_request():
     p = parse("Хочу пиццу с ананасами из Sarqyt")
-    assert p.dish_words == ["пицц"] and p.extra_words == ["ананас"]
+    assert p.dish_words == ["пицца"] and p.extra_words == ["ананас"]
+    assert p.items[0]["rest"] == "Sarqyt" and p.items[0]["said"] == "пиццу с ананасами"
 
 
 @pytest.mark.parametrize("text, intent", [

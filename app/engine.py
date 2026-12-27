@@ -21,11 +21,13 @@ from __future__ import annotations
 
 import logging
 import re
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import db, delivery, guard, hours, llm, menu, planner, profile, receipts, rules, storage, upsell, userqueue
+from app import (db, delivery, guard, hours, llm, menu, planner, profile, receipts, rules, storage, upsell,
+                 userqueue, wants)
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
 from app.hours import DELIVERY, PICKUP
@@ -169,8 +171,8 @@ def _scan(text: str) -> dict:
              "rest": [], "address_raw": []}
     for seg in _segments(text):
         sp = rules.parse(seg)
-        if sp.people or sp.budget:
-            found["rest"].append(seg)
+        if sp.people or sp.budget or sp.portions or (sp.items and not ADDRESS_MARK.search(norm(seg))):
+            found["rest"].append(seg)       # «айс-ти 2 шт» — блюдо, а не адрес
             continue
         consumed = False
         rest = norm(seg)
@@ -231,43 +233,229 @@ def _open_now(lang: str, at: datetime) -> str:
     return _join(*parts)
 
 
-def _lookup(state: DialogState, p: Parsed, at: datetime) -> str:
-    """Гость спрашивает конкретное блюдо: «хочу пиццу с ананасами из Sarqyt»."""
+# --- блюда, которые гость назвал сам (app/wants.py) -----------------------------
+
+def _wanted(state: DialogState) -> list[dict]:
+    """Названные блюда, которые уже найдены в базе."""
+    return [i for i in state.want if i.get("id") and menu.get(i["id"])]
+
+
+def _label(d: Dish) -> str:
+    return f"{d.name}, {d.restaurant}"
+
+
+def _item_rest(item: dict) -> str | None:
+    d = menu.get(item["id"]) if item.get("id") else None
+    return d.restaurant if d else item.get("rest")
+
+
+def _dish_lines(dishes: list[Dish], numbered: bool = False) -> str:
+    return "\n".join(f"{f'{n} ' if numbered else ''}- {_label(d)} - {money(d.price)}" for n, d in enumerate(dishes, 1))
+
+
+def _names(dishes, lang: str = "ru", limit: int = 4) -> str:
+    """«Пицца», «Пицца пепперони» и ещё 19: длинный список в WhatsApp никто не дочитает."""
+    unique = list(dict.fromkeys(d.name for d in dishes))
+    text = ", ".join(f"«{n}»" for n in unique[:limit])
+    return text + (" " + t(lang, "and_more", n=len(unique) - limit) if len(unique) > limit else "")
+
+
+def _want_sig(state: DialogState) -> tuple:
+    return tuple((i.get("key"), i.get("id"), i.get("qty"), i.get("rest"), tuple(i.get("words") or ()))
+                 for i in state.want)
+
+
+def _merge_items(state: DialogState, p: Parsed) -> None:
+    """Названные блюда копятся до конца заказа; убираем только то, от чего гость отказался сам."""
+    for key in p.remove:
+        state.want = [i for i in state.want if i.get("key") != key and key not in i.get("also", [])]
+    for new in p.items:
+        if new.get("id"):
+            same = next((i for i in state.want if i.get("id") == new["id"]), None)
+        else:
+            same = next((i for i in state.want if new.get("key") and i.get("key") == new["key"]), None)
+        if same is None:
+            state.want.append(dict(new))
+            continue
+        if (new.get("words") and new["words"] != same.get("words")) or (new.get("rest") and new["rest"] != same.get("rest")):
+            same.update(words=new.get("words") or same.get("words", []), rest=new.get("rest") or same.get("rest"),
+                        said=new.get("said") or same.get("said"), id=new.get("id"))
+        if new.get("qty"):
+            same["qty"] = new["qty"]
+
+
+def _choose_restaurant(state: DialogState, r: str) -> None:
+    keep, later = [], []
+    for i in state.want:
+        (later if (_item_rest(i) or r) != r else keep).append(i)
+    state.want = keep
+    state.later = [f"{i['said']} ({_item_rest(i)})" for i in later]
+    state.restaurant, state.choosing = r, None
+    if state.cuisine and r not in menu.restaurants_for(state.cuisine):
+        state.cuisine = None
+
+
+def _answer_choice(state: DialogState, text: str, p: Parsed) -> bool:
+    """Гость ответил на вопрос с вариантами: номер, кнопка или часть названия."""
+    ch = state.choosing
+    if not ch:
+        return False
+    said = norm(text)
+    if ch["kind"] == "restaurant":
+        rests = ch["rests"]
+        r = next((x for x in rests if norm(x) == said), None) or (p.restaurant if p.restaurant in rests else None)
+        if r is None and p.choice and 1 <= p.choice <= len(rests):
+            r = rests[p.choice - 1]
+        if r is None:
+            return False
+        _choose_restaurant(state, r)
+        return True
+    ids = [i for i in ch["ids"] if menu.get(i)]
+    picked = next((i for i in ids if said in (norm(_label(menu.get(i))), norm(menu.get(i).name))), None)
+    if picked is None and p.choice and 1 <= p.choice <= len(ids):
+        picked = ids[p.choice - 1]
+    if picked is None:                     # «чайханский»: часть названия
+        words = [wants._stem(w) for w in re.findall(r"[а-яa-z]{4,}", said) if w not in wants.STOP]
+        hits = [i for i in ids if words and all(w in norm(menu.get(i).name) for w in words)]
+        picked = hits[0] if len(hits) == 1 else None
+    if picked is None:
+        return False
+    idx = ch.get("idx", -1)
+    if 0 <= idx < len(state.want):
+        state.want[idx]["id"] = picked
+    state.choosing = None
+    return True
+
+
+def _auto_choice(state: DialogState, notes: list[str]) -> None:
+    """Гость не выбрал из списка, а написал другое: берём первый вариант и честно говорим об этом."""
+    ch, state.choosing = state.choosing, None
+    if ch["kind"] == "restaurant":
+        _choose_restaurant(state, ch["rests"][0])
+        notes.append(t(state.lang, "start_with", restaurant=ch["rests"][0]))
+        return
+    d = next((menu.get(i) for i in ch["ids"] if menu.get(i)), None)
+    idx = ch.get("idx", -1)
+    if d and 0 <= idx < len(state.want):
+        state.want[idx]["id"] = d.id
+        notes.append(t(state.lang, "want_auto", name=d.name, restaurant=d.restaurant))
+
+
+def _missing_item(state: DialogState, item: dict, scope: str | None, found: wants.Found) -> list[str]:
+    """Блюда нет (или оно не подходит под ограничения): честно говорим и предлагаем замену из базы."""
+    lang, what = state.lang, item["said"]
+    if found.blocked:
+        dishes = [d for d, _ in found.blocked]
+        reasons = list(dict.fromkeys(r for _, why in found.blocked for r in why))
+        return [t(lang, "want_allergy", names=_names(dishes, lang), items=", ".join(reasons))]
+    storage.log_not_found(what, f"нет в {scope}" if scope else "нет в меню")
+    out = [t(lang, "dish_missing", restaurant=scope, what=what) if scope else t(lang, "dish_missing_anywhere", what=what)]
+    if found.instead:
+        out += [t(lang, "dish_instead", restaurant=scope), _dish_lines(found.instead), t(lang, "dish_pick_next")]
+        where = list(dict.fromkeys(d.restaurant for d in found.elsewhere))[:3]
+        if where:
+            out.append(t(lang, "want_elsewhere", what=what, names=", ".join(where)))
+    elif found.elsewhere:
+        out += [t(lang, "dish_alternatives"), _dish_lines(found.elsewhere[:3])]
+    return out
+
+
+def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | None]:
+    """Ищем названные блюда в базе. Возвращает заметки для ответа и вопрос (выбор варианта
+    или ресторана), если без ответа гостя дальше нельзя."""
     lang = state.lang
-    stem = p.dish_words[0]
     f = _filters(state)
-    found = menu.search(restaurant=p.restaurant, name_words=[stem], words=p.extra_words, **f)
-    method = state.method or PICKUP
-    rank = lambda d: (not _soon(d.restaurant, method, at), d.ask_operator, d.price, d.id)
-    if found:
-        shown = sorted(found, key=rank)[:LOOKUP_LIMIT]
-        head = t(lang, "dish_found", restaurant=p.restaurant) if p.restaurant else t(lang, "dish_found_any")
-        lines = "\n".join(f"- {d.name}, {d.restaurant} - {money(d.price)}" for d in shown)
-        return _join(_profile_reminder(state), head, lines, t(lang, "dish_next"))
-    m = re.search(stem + r"\w*(?:\s+со?\s+[\wё-]+)?", p.text.lower())
-    what = m.group(0) if m else stem
-    storage.log_not_found(what, f"нет в {p.restaurant}" if p.restaurant else "нет в меню")
-    missing = t(lang, "dish_missing", restaurant=p.restaurant, what=what) if p.restaurant \
-        else t(lang, "dish_missing_anywhere", what=what)
-    alternatives = sorted(menu.search(name_words=[stem], **f), key=rank)[:3]
-    if not alternatives and p.extra_words:
-        alternatives = sorted(menu.search(words=p.extra_words, **f), key=rank)[:3]
-    if not alternatives:
-        return _join(missing, t(lang, "dish_next"))
-    lines = "\n".join(f"- {d.name}, {d.restaurant} - {money(d.price)}" for d in alternatives)
-    return _join(missing, t(lang, "dish_alternatives"), lines, t(lang, "dish_next"))
+    notes: list[str] = []
+    for item in list(state.want):        # новые ограничения могли закрыть уже выбранное блюдо
+        d = menu.get(item["id"]) if item.get("id") else None
+        if d and (why := wants.why_not(d, **f)):
+            notes.append(t(lang, "menu_pick_blocked", name=d.name, why=", ".join(why)))
+            state.want.remove(item)
+
+    # 1. «торт из NAN»: ресторан назван, а блюда в нём нет
+    for item in [i for i in state.want if not i.get("id") and i.get("rest")]:
+        found = wants.find(item, item["rest"], f)
+        if not found.allowed and not found.blocked:
+            others = [i for i in state.want if i is not item and _item_rest(i) and _item_rest(i) != item["rest"]]
+            notes += _missing_item(state, item, item["rest"], found)
+            if others:
+                notes.append(t(lang, "one_restaurant_note", what=item["said"]))
+            state.want.remove(item)
+            if state.restaurant == item["rest"] and not state.want:
+                state.restaurant = None
+
+    # 2. Блюда из двух ресторанов: один ресторан за раз
+    rests = list(dict.fromkeys(r for r in (_item_rest(i) for i in state.want) if r))
+    if len(rests) > 1:
+        state.choosing = {"kind": "restaurant", "rests": rests}
+        lines = "\n".join(f"{n} - {r}: {', '.join(i['said'] for i in state.want if _item_rest(i) == r)}"
+                          for n, r in enumerate(rests, 1))
+        return notes, _join(t(lang, "one_restaurant"), lines, t(lang, "one_restaurant_after"))
+
+    # 3. Остальное: сначала основное (оно выбирает ресторан), потом напитки и десерты к нему
+    anchor = state.restaurant or (rests[0] if rests else None)
+    question = None
+    for item in sorted((i for i in state.want if not i.get("id")), key=wants.is_side):
+        side = wants.is_side(item)
+        scope = item.get("rest") or anchor
+        if scope is None and side and any(not i.get("id") and not wants.is_side(i) for i in state.want):
+            continue                       # напиток к ещё не выбранному основному: ресторан решит основное
+        found = wants.find(item, scope, f)
+        if found.related:
+            notes.append(t(lang, "want_related", names=_names((d for d, _ in found.related), lang), what=found.related[0][1]))
+        if not found.allowed:
+            notes += _missing_item(state, item, scope, found)
+            if scope and found.elsewhere and not side and state.want != [item]:
+                notes.append(t(lang, "one_restaurant_note", what=item["said"]))
+            state.want.remove(item)
+            continue
+        if found.blocked:
+            notes += _missing_item(state, item, scope, wants.Found(blocked=found.blocked))
+        # детское блюдо первым вариантом, только если гость говорил о детях
+        found.allowed.sort(key=lambda d: d.course == "детское" and not state.kids)
+        if len(found.allowed) == 1:
+            item["id"] = found.allowed[0].id
+            anchor = anchor or found.allowed[0].restaurant
+        elif question is None:
+            choices = found.allowed[:LOOKUP_LIMIT]
+            state.choosing = {"kind": "dish", "idx": state.want.index(item), "ids": [d.id for d in choices]}
+            question = _join(t(lang, "want_choose", what=item["said"]), _dish_lines(choices, numbered=True),
+                             t(lang, "want_choose_hint"))
+    return notes, question
+
+
+def _ask_qty(state: DialogState) -> str | None:
+    """Блюдо есть, а сколько порций и сколько людей — нет: спрашиваем один раз."""
+    if (state.people or state.budget is not None or state.budget_pp or "qty" in state.asked
+            or any(i.get("qty") for i in _wanted(state))):
+        return None
+    state.asked.append("qty")
+    return t(state.lang, "want_qty")
+
+
+def _reason(state: DialogState, wanted: list[dict], alt) -> str:
+    """Одна фраза: почему этот ресторан."""
+    lang = state.lang
+    if wanted:
+        return t(lang, "reason_dish")
+    if state.restaurant:
+        return t(lang, "reason_restaurant")
+    if state.cuisine:
+        return t(lang, "reason_cuisine" if state.budget is not None else "reason_cuisine_only")
+    if state.kids:
+        return t(lang, "reason_kids")
+    if alt is not None:
+        return t(lang, "reason_two")
+    return t(lang, "reason_budget") if state.budget is not None else ""
 
 
 # --- изменения заказа ------------------------------------------------------
 
 def _apply(state: DialogState, p: Parsed) -> bool:
     """Переносим в состояние то, что гость назвал. True, если набор нужно пересобрать."""
-    before = (state.people, state.budget, state.restaurant, state.cuisine, state.spicy_ok,
-              tuple(state.allergens), tuple(state.avoid), state.vegetarian, state.kids, tuple(state.want))
-    if p.menu_id:
-        state.want = [p.menu_id]
-    elif p.dish_words:
-        state.want = list(p.dish_words)
+    before = (state.people, state.budget, state.restaurant, state.cuisine, state.spicy_ok, state.want_spicy,
+              tuple(state.allergens), tuple(state.avoid), state.vegetarian, state.kids, _want_sig(state))
+    _merge_items(state, p)
     if p.people:
         state.people = p.people
     if p.budget:
@@ -288,25 +476,26 @@ def _apply(state: DialogState, p: Parsed) -> bool:
             state.restaurant = None
     if p.spicy_ok is not None:
         state.spicy_ok = p.spicy_ok
+        state.want_spicy = p.want_spicy
     state.allergens += [a for a in p.allergens if a not in state.allergens]
     state.avoid += [a for a in p.avoid if a not in state.avoid and a not in state.allergens]
     state.vegetarian = state.vegetarian or p.vegetarian
     state.kids = state.kids or p.kids
-    after = (state.people, state.budget, state.restaurant, state.cuisine, state.spicy_ok,
-             tuple(state.allergens), tuple(state.avoid), state.vegetarian, state.kids, tuple(state.want))
+    after = (state.people, state.budget, state.restaurant, state.cuisine, state.spicy_ok, state.want_spicy,
+             tuple(state.allergens), tuple(state.avoid), state.vegetarian, state.kids, _want_sig(state))
     return before != after
 
 
 def _candidates(state: DialogState) -> list[str]:
+    wanted = _wanted(state)
+    if wanted:
+        return [menu.get(wanted[0]["id"]).restaurant]
     if state.restaurant:
         return [state.restaurant]
     found = menu.restaurants_for(state.cuisine)
     if state.kids:
         found = [r for r in found if menu.has_kids_menu(r)] or \
                 [r for r in db.restaurant_names() if menu.has_kids_menu(r)]
-    if state.want:   # гость назвал блюдо: сначала рестораны, где оно есть
-        having = [r for r in found if menu.search(restaurant=r, name_words=state.want[:1])]
-        found = having or found
     return found
 
 
@@ -354,25 +543,81 @@ def _ask(state: DialogState, p: Parsed, at: datetime, notes: list[str]) -> str |
     return None
 
 
-def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], updated: bool) -> str:
+def _detail_text(text: str) -> str:
+    """Куски сообщения про получение (время, оплата, адрес), без кусков с блюдами и числом людей."""
+    keep = []
+    for seg in _segments(text):
+        sp = rules.parse(seg)
+        if not (sp.items or sp.people or sp.budget or sp.cuisine):
+            keep.append(seg)
+    return ", ".join(keep)
+
+
+def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], updated: bool,
+             text: str = "") -> str:
+    """Показать набор. Два режима:
+    - гость назвал блюда, а бюджета нет (или у всех блюд есть количество): заказ ровно из них;
+    - иначе набор на всех под бюджет, названные блюда кладём первыми."""
     lang = state.lang
     people = state.people or 1
     if state.budget is None and state.budget_pp:
         state.budget = state.budget_pp * people
     budget = state.budget if state.budget is not None else DEFAULT_PER_PERSON * people
     method = state.method or PICKUP
-    restaurants = _candidates(state)
-    open_ = [r for r in restaurants if _soon(r, method, at)]
-    preorder = not open_
-    kwargs = dict(cuisine=state.cuisine, kids=state.kids, must=tuple(state.want), **_filters(state))
-    plans = planner.best_plans(open_ or restaurants, people, budget, **kwargs)
-    if not plans and state.cuisine and not state.restaurant:
-        plans = planner.best_plans(open_ or restaurants, people, budget, **{**kwargs, "cuisine": None})
-    if not plans:
-        storage.log_not_found(f"{state.cuisine} {state.restaurant} {people} чел. {budget}", "нет набора")
-        return _join(*notes, t(lang, "nothing_found"))
+    wanted = _wanted(state)
+    direct = bool(wanted) and (state.budget is None or all(i.get("qty") for i in wanted))
+    defaulted, alt = False, None
+    if direct:
+        r = menu.get(wanted[0]["id"]).restaurant
+        best = planner.Plan(r, people, budget)
+        for i in wanted:
+            d = menu.get(i["id"])
+            q = i.get("qty")
+            if not q and state.people:
+                big = d.serves and d.serves > 1 and d.course in menu.MAIN | menu.GROUP
+                q = -(-state.people // d.serves) if big else state.people
+            if not q:
+                q, defaulted = 1, True
+            best.lines.append((d, q))
+        plans = [best]
+        preorder = not _soon(r, method, at)
+    else:
+        restaurants = _candidates(state)
+        open_ = [r for r in restaurants if _soon(r, method, at)]
+        preorder = not open_
+        # «нам на троих бургеры»: одно названное основное блюдо без количества — каждому по порции
+        mains = [i for i in wanted if not i.get("qty") and menu.get(i["id"]).course in menu.MAIN]
+        each = state.people if len(mains) == 1 and state.people and state.people > 1 else None
+        must = tuple((i["id"], i.get("qty") or (each if i in mains else None), i in mains and each is not None)
+                     for i in wanted)
+        kwargs = dict(cuisine=state.cuisine, kids=state.kids, must=must, spicy_first=state.want_spicy,
+                      **_filters(state))
+        plans = planner.best_plans(open_ or restaurants, people, budget, **kwargs)
+        if not plans and state.cuisine and not state.restaurant:
+            plans = planner.best_plans(open_ or restaurants, people, budget, **{**kwargs, "cuisine": None})
+        if not plans:
+            storage.log_not_found(f"{state.cuisine} {state.restaurant} {people} чел. {budget}", "нет набора")
+            return _join(*notes, t(lang, "nothing_found"))
+        best = plans[0]
+        fitting = [p for p in plans if not p.over_budget]
+        if state.want_spicy and not state.restaurant:
+            # «есть что-нибудь острое?»: советуем ресторан, где острое в наборе правда есть
+            hot = [p for p in fitting if any(d.spicy for d in p.dishes())]
+            if hot:
+                fitting = hot
+                best = best if best in hot else hot[0]
+        if not (state.cuisine or state.restaurant or wanted or state.kids) and len(fitting) > 1:
+            # Кухню не назвали: все подходящие рестораны равны, первый не всегда Taksim.
+            # Набор того же гостя не прыгает между ресторанами при пересборке.
+            current = _restaurant_of(state.cart)
+            best = next((p for p in fitting if p.restaurant == current), None) \
+                or fitting[zlib.crc32(user_id.encode()) % len(fitting)]
+        if not state.restaurant and not wanted:
+            cuisines = db.restaurant_cuisines()
+            others = [p for p in fitting if p.restaurant != best.restaurant]
+            different = [p for p in others if cuisines[p.restaurant] != cuisines[best.restaurant]] or others
+            alt = different[zlib.crc32(user_id.encode()) // 7 % len(different)] if different else None
 
-    best = plans[0]
     r = best.restaurant
     state.cart = best.cart()
     state.over_budget = best.over_budget and state.budget is not None
@@ -382,16 +627,25 @@ def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], u
     if updated:
         out.append(t(lang, "updated"))
     out.append(_profile_reminder(state))
-    cuisine = menu.CUISINE_LABEL.get(state.cuisine) if state.cuisine else db.restaurant_cuisines()[r]
-    out.append(t(lang, "advice", restaurant=r, cuisine=cuisine, address=_address(r)))
-    if state.over_budget:
-        out.append(t(lang, "over_budget", budget=money(state.budget), people=people, total=money(best.total),
-                     over=money(best.total - state.budget)))
-    elif state.budget is not None:
-        out.append(t(lang, "reason_cuisine" if state.cuisine else "reason_budget"))
-    out.append(_join(t(lang, "set_for", people=people), _fmt_lines(best.lines)))
+    if direct:
+        out.append(t(lang, "named_from", restaurant=r, address=_address(r)))
+        out.append(_join(t(lang, "your_order"), _fmt_lines(best.lines)))
+    else:
+        cuisine = menu.CUISINE_LABEL.get(state.cuisine) if state.cuisine else db.restaurant_cuisines()[r]
+        out.append(t(lang, "advice", restaurant=r, cuisine=cuisine, address=_address(r)))
+        if state.over_budget:
+            out.append(t(lang, "over_budget", budget=money(state.budget), people=people, total=money(best.total),
+                         over=money(best.total - state.budget)))
+        else:
+            out.append(_reason(state, wanted, alt))
+        out.append(_join(t(lang, "set_for", people=people), _fmt_lines(best.lines)))
     out.append(t(lang, "total", total=money(best.total), per_person=money(best.per_person)) if people > 1
                else t(lang, "total_one", total=money(best.total)))
+    if direct:
+        if defaulted:
+            out.append(t(lang, "qty_hint"))
+        if state.budget is not None and best.total > state.budget:
+            out.append(t(lang, "above_budget", over=money(best.total - state.budget)))
 
     dishes = best.dishes()
     limits = _restrictions(state)
@@ -409,38 +663,27 @@ def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], u
     if limits["vegetarian"]:
         out.append(t(lang, "veg_note"))
     out += [t(lang, "ask_operator_note", name=d.name) for d in dishes if d.ask_operator]
-    out += _menu_pick_notes(state, best)
-    alt = next((p for p in plans[1:] if p.restaurant != r and not p.over_budget), None)
-    if alt and not state.restaurant:
-        out.append(t(lang, "alternative", restaurant=alt.restaurant, total=money(alt.total)))
+    out += _want_notes(state, best)
+    if alt is not None:
+        out.append(t(lang, "alternative_cuisine", restaurant=alt.restaurant,
+                     cuisine=db.restaurant_cuisines()[alt.restaurant], total=money(alt.total)))
     if preorder:
         out.append(t(lang, "preorder", restaurant=r, time=_slot_text(state, r, method, at)))
 
     if state.method:
         state.status = "details"
-        out.append(_details_step(state, None, "", at, user_id, entering=True))
+        out.append(_details_step(state, None, _detail_text(text), at, user_id, entering=True))
     else:
         state.status = "proposed"
         out.append(t(lang, "ask_method"))
     return _join(*out)
 
 
-def _menu_pick_notes(state: DialogState, best: planner.Plan) -> list[str]:
-    """Блюдо, выбранное на сайте, не попало в набор: объясняем почему."""
-    picked = next((menu.get(w) for w in state.want if planner.is_menu_id(w)), None)
-    if picked is None or picked.id in {d.id for d in best.dishes()}:
-        return []
-    if picked.restaurant != best.restaurant:
-        return []
-    f = _filters(state)
-    if picked not in menu.search(restaurant=picked.restaurant, **f):
-        why = [w for w in menu.blocked_by(picked, allergens=f["allergens"], avoid=f["avoid"])]
-        if f["no_spicy"] and picked.spicy:
-            why.append("острое")
-        if f["vegetarian"] and not why:
-            why.append("не вегетарианское")
-        return [t(state.lang, "menu_pick_blocked", name=picked.name, why=", ".join(why) or "ограничения")]
-    return [t(state.lang, "menu_pick_budget", name=picked.name)]
+def _want_notes(state: DialogState, best: planner.Plan) -> list[str]:
+    """Названное блюдо не попало в набор: оно не помещается в бюджет вместе с едой на всех."""
+    in_set = {d.id for d in best.dishes()}
+    return [t(state.lang, "menu_pick_budget", name=d.name) for d in (menu.get(i["id"]) for i in _wanted(state))
+            if d.id not in in_set and d.restaurant == best.restaurant]
 
 
 # --- получение: адрес, зона, время, оплата ---------------------------------
@@ -576,7 +819,8 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
     if not profile.is_empty(current) and not profile.covers(storage.load_profile(user_id), current):
         state.profile_offer = current        # о профиле спрашиваем только после заказа
         offer = t(state.lang, "profile_offer", items=profile.describe(current, state.lang))
-    return _join(done, "", *_order_text(state, at), offer)   # те же данные, что на чеке: картинка может не дойти
+    later = t(state.lang, "later_order", items=", ".join(state.later)) if state.later else ""
+    return _join(done, "", *_order_text(state, at), offer, later)   # те же данные, что на чеке: картинка может не дойти
 
 
 def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime, user_id: str,
@@ -622,7 +866,7 @@ def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime,
 
     missing = _missing(state, at)
     if missing or state.suggested_time:
-        if entering and not _has_details(found):
+        if entering and not _has_details(found) and not (state.time or state.payment or state.address):
             slot = _slot_text(state, r, state.method, at)
             if state.method == DELIVERY:
                 rules_ = db.delivery_rules()
@@ -635,7 +879,8 @@ def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime,
         if hint:
             missing = [m for m in missing if m != t(lang, "m_zone")]
         left = t(lang, "missing", items="; ".join(missing)) if missing else ""
-        return _join(*problems, hint, left, offer_text)
+        where = t(lang, "s_pickup", restaurant=r, address=_address(r)) if entering and state.method == PICKUP else ""
+        return _join(*problems, where, hint, left, offer_text)
     if offer_text:
         return offer_text
     state.upsell_offer = None   # гость не ответил на допродажу: считаем, что не нужно, и не повторяем
@@ -689,6 +934,14 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
 
     if "bonus" in p.intents:
         return t(lang, "bonus")
+    if "delivery_info" in p.intents and not (p.people or p.budget or p.items or p.cuisine or p.restaurant):
+        # «Сколько стоит доставка за город?» — правила из базы, потом продолжаем с того же места
+        rules_ = db.delivery_rules()
+        nxt = {"new": "delivery_next", "proposed": "ask_method"}.get(state.status)
+        return _join(t(lang, "delivery_rule", city=money(delivery.free_threshold(CITY)),
+                       suburb=money(delivery.free_threshold(SUBURB)), fee=money(rules_["courier_from_kzt"])),
+                     t(lang, "delivery_hours", opens=rules_["opens"], closes=rules_["closes"],
+                       minutes=rules_["min_minutes"]), t(lang, nxt) if nxt else "")
     if "attack" in p.intents:
         return t(lang, "attack")
     if "operator" in p.intents:
@@ -733,14 +986,15 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
 
     picked = menu.get(p.menu_id) if p.menu_id else None
     if picked:   # кнопка «Заказать» на сайте-меню: блюдо и ресторан точно известны
-        p.dish_words, p.extra_words, p.cuisine, p.restaurant = [], [], None, picked.restaurant
+        p.items = [{"key": None, "also": [], "said": picked.name, "words": [], "qty": None,
+                    "rest": picked.restaurant, "id": picked.id}]
+        p.dish_words, p.extra_words, p.cuisine, p.restaurant = [picked.name], [], None, picked.restaurant
         notes.append(t(lang, "menu_pick", name=picked.name, restaurant=picked.restaurant,
                        price=money(picked.price)))
     else:
         p.menu_id = None
-
-    if p.dish_words and p.people is None and p.budget is None:
-        return _lookup(state, p, at)
+    if len({i["rest"] for i in p.items if i.get("rest")}) > 1:
+        p.restaurant = None            # «плов из Afsona и торт из NAN»: ресторан выберем отдельным вопросом
 
     if p.method and state.status == "new":
         state.method = p.method
@@ -754,8 +1008,32 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if (state.status == "new" and state.people is None and "people" in state.asked and p.people is None
             and re.fullmatch(r"\d{1,3}", text) and 0 < int(text) <= 200):
         p.people = int(text)        # «Сколько вас?» — «2»
+    m = re.fullmatch(r"(\d{1,2})\s*(?:порци\w*|шт\w*|штук\w*)?", norm(text))
+    if state.status == "new" and "qty" in state.asked and m and 0 < int(m.group(1)) <= 50:
+        for item in state.want:     # «Сколько порций?» — «2»
+            item["qty"] = item.get("qty") or int(m.group(1))
+    portions = False
+    if p.portions and not p.items and state.status in ("new", "proposed") and "qty" not in state.asked:
+        # «2 порции» без блюда: к названным блюдам без количества, а если блюд нет — это число людей
+        lacking = [i for i in state.want if not i.get("qty")] or state.want[-1:]
+        for item in lacking:
+            item["qty"] = p.portions
+        if not lacking:
+            p.people = p.portions
+        portions = bool(lacking)
     had_cart = bool(state.cart)
-    changed = _apply(state, p)
+    answered = _answer_choice(state, text, p)
+    if answered:                    # кнопка «Плов чайханский, AFSONA» — это выбор, а не новое блюдо
+        p = Parsed(text=text, lang=p.lang, intents=p.intents)
+    elif state.choosing:
+        waiting = state.want[state.choosing["idx"]] if state.choosing["kind"] == "dish" \
+            and 0 <= state.choosing.get("idx", -1) < len(state.want) else None
+        if waiting is not None and any(i.get("key") == waiting.get("key") for i in p.items):
+            state.choosing = None   # «праздничный плов»: гость уточнил сам, найдём заново
+        else:
+            _auto_choice(state, notes)
+            answered = True
+    changed = _apply(state, p) or answered or portions
 
     if state.status in ("details", "confirm") and not changed:
         return _join(*notes, _details_step(state, p, text, at, msg.user_id))
@@ -767,10 +1045,29 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
             return _join(*notes, _details_step(state, p, text, at, msg.user_id, entering=True))
         return _join(*notes, t(lang, "ask_method"))
 
+    if state.want or state.choosing or p.items:
+        extra, ask = _resolve_wants(state, at)
+        notes = notes + extra
+        if ask:
+            return _join(_profile_reminder(state), *notes, ask)
+        if _wanted(state):
+            ask = _ask_qty(state)
+            if ask:
+                return _join(*notes, ask)
+            if (state.budget is not None or state.budget_pp) and not had_cart:
+                question = _ask(state, p, at, notes)
+                if question:
+                    return question
+            return _propose(state, at, msg.user_id, notes, updated=had_cart, text=text)
+        if p.items and not had_cart and not any((p.people, p.budget, p.cuisine)):
+            if "people" not in state.asked:
+                state.asked.append("people")   # ответ «1» на этот вопрос — число людей
+            return _join(*notes, t(lang, "dish_next"))
+
     question = None if had_cart else _ask(state, p, at, notes)
     if question:
         return question
-    return _propose(state, at, msg.user_id, notes, updated=had_cart)
+    return _propose(state, at, msg.user_id, notes, updated=had_cart, text=text)
 
 
 # --- профиль гостя ------------------------------------------------------------
@@ -784,7 +1081,7 @@ def _stated(p: Parsed) -> dict:
 
 def _only_restrictions(p: Parsed) -> bool:
     return not profile.is_empty(_stated(p)) and not any(
-        (p.people, p.budget, p.cuisine, p.restaurant, p.dish_words, p.menu_id))
+        (p.people, p.budget, p.cuisine, p.restaurant, p.dish_words, p.menu_id, p.items))
 
 
 def _load_profile(state: DialogState, user_id: str) -> None:
@@ -877,6 +1174,10 @@ def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
     keys: list[str] = []
     if state.profile_offer is not None:
         return [option(lang, "yes_remember"), option(lang, "no_remember")], True
+    if state.choosing:
+        if state.choosing["kind"] == "restaurant":
+            return [(r, r) for r in state.choosing["rests"]], True
+        return [(_label(d), _label(d)) for d in (menu.get(i) for i in state.choosing["ids"]) if d], True
     if state.status == "proposed":
         keys = ["delivery", "pickup"]
         if state.spicy_ok is None and any(d.spicy for d, _ in _lines(state.cart)):
