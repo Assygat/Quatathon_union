@@ -320,7 +320,7 @@ def parse(text: str) -> Parsed:
     m = re.search(r"стол\w*\s*(?:№|номер|n)?\s*(\d{1,2})", t)
     if m:
         p.diet_table = int(m.group(1))
-    m = re.search(r"\((mk\d{3})\)", t)
+    m = re.search(r"\b(mk\d{3})\b", t)
     if m and "из меню" in t:
         p.menu_id = m.group(1).upper()
     p.intents = _intents(t)

@@ -1,0 +1,108 @@
+"""Сайт-меню /menu: все 763 позиции из базы, поиск и фильтры, часы работы и «открыто ли сейчас».
+
+- Названия, цены, разделы и описания берутся только из базы (data/menu.db, собрана из JSON
+  организаторов). Ничего не дописываем; фото блюд не используем: чужие брать нельзя.
+- Состава полностью нет ни у одного блюда. Если описания нет или оно неточное
+  (ask_operator), пишем «состав уточнит оператор».
+- Фильтр «не содержит в описании» исключает блюда, где продукт назван в описании
+  или обычно есть в соусе (теги menu-tags). Это не гарантия, и страница так и пишет.
+- «Заказать» открывает чат с этим блюдом: /chat?dish=MK063. Текст сообщения
+  строит сервер по id, поэтому по ссылке нельзя подсунуть гостю чужой текст.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from functools import lru_cache
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
+
+from app import db, hours, menu
+from app.channels.web import CSP, STATIC
+from app.rules import ALLERGEN_WORDS
+
+router = APIRouter()
+
+ALLERGENS = [a for a, _ in ALLERGEN_WORDS]
+NO_INFO = "состав уточнит оператор"
+
+
+def _static(name: str, media_type: str) -> FileResponse:
+    response = FileResponse(STATIC / name, media_type=media_type)
+    response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.get("/menu", include_in_schema=False)
+def menu_page() -> FileResponse:
+    return _static("menu.html", "text/html; charset=utf-8")
+
+
+@router.get("/menu/static/menu.css", include_in_schema=False)
+def menu_css() -> FileResponse:
+    return _static("menu.css", "text/css; charset=utf-8")
+
+
+@router.get("/menu/static/menu.js", include_in_schema=False)
+def menu_js() -> FileResponse:
+    return _static("menu.js", "text/javascript; charset=utf-8")
+
+
+def dish_card(d: menu.Dish) -> dict:
+    incomplete = not d.description.strip() or d.ask_operator
+    return {
+        "id": d.id, "name": d.name, "restaurant": d.restaurant, "category": d.category, "price": d.price,
+        "portion": d.portion or "", "weight_g": d.weight_g, "description": d.description.strip(),
+        "spice": d.spice, "spicy": d.spicy, "composition_note": NO_INFO if incomplete else "",
+        "contains": [a for a in ALLERGENS if menu.blocked_by(d, allergens=(a,))],
+    }
+
+
+@lru_cache(maxsize=1)
+def _dishes() -> tuple[dict, ...]:
+    return tuple(dish_card(d) for d in menu.all_dishes())
+
+
+def _when(dt: datetime, at: datetime) -> str:
+    day = "сегодня" if dt.date() == at.date() else "завтра" if (dt.date() - at.date()).days == 1 else dt.strftime("%d.%m")
+    return f"{day} в {dt.strftime('%H:%M')}"
+
+
+def restaurants(at: datetime) -> list[dict]:
+    cuisines = db.restaurant_cuisines()
+    out = []
+    for name in db.restaurant_names():
+        branches = [{"address": b.address, "hours": b.hours_text(), "open": hours.is_open(b, at)}
+                    for b in hours.branches_of(name)]
+        slot = hours.earliest_slot(name, hours.PICKUP, at)
+        out.append({
+            "name": name, "cuisine": cuisines.get(name, ""), "branches": branches,
+            "open": any(b["open"] for b in branches),
+            "next_order": _when(slot.time.astimezone(hours.TZ), at) if slot else None,
+            "kids_menu": menu.has_kids_menu(name),
+        })
+    return out
+
+
+@router.get("/menu/api/data")
+def data() -> dict:
+    at = hours.now().astimezone(hours.TZ)
+    return {
+        "now": at.strftime("%H:%M"),
+        "delivery_now": hours.delivery_open(at),
+        "restaurants": restaurants(at),
+        "dishes": list(_dishes()),
+        "allergens": ALLERGENS,
+    }
+
+
+@router.get("/chat/api/dish/{dish_id}")
+def order_text(dish_id: str) -> dict:
+    """Текст для чата по кнопке «Заказать»: блюдо и ресторан из базы, а не из ссылки."""
+    d = menu.get(dish_id.upper())
+    if d is None:
+        raise HTTPException(404, "Блюдо не найдено")
+    return {"text": f"Хочу из меню: {d.name}, {d.restaurant} ({d.id})"}

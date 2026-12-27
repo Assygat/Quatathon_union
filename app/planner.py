@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import re
+
 from app import menu
 from app.menu import Dish
 
@@ -62,6 +64,11 @@ def _mains(restaurant: str, filters: dict, kids: bool) -> list[Dish]:
     return good or found
 
 
+def is_menu_id(word: str) -> bool:
+    """«MK063»: гость выбрал блюдо на сайте-меню, а не назвал его словами."""
+    return bool(re.fullmatch(r"MK\d{3}", word))
+
+
 def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = None, no_spicy: bool = False,
          allergens=(), avoid=(), vegetarian: bool = False, kids: bool = False, must=()) -> Plan | None:
     """Набор для people человек не дороже budget. None, если в ресторане
@@ -99,6 +106,20 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
 
     # 1а. Блюдо, которое гость назвал сам
     for stem in must:
+        if is_menu_id(stem):
+            # блюдо с сайта кладём как есть, любого раздела; порцию засчитываем только за еду
+            d = menu.get(stem)
+            counts = d is not None and (d.course in menu.MAIN | menu.GROUP or d.course == "суп")
+            reserve = cheapest.price * max(portions - (1 if counts else 0), 0)
+            if (d is not None and d.restaurant == restaurant and d.id not in used
+                    and d.price <= remaining - reserve
+                    and d in menu.search(restaurant=restaurant, **{**filters, "cuisine": None})):
+                _add(result.lines, d)
+                used.add(d.id)
+                remaining -= d.price
+                if counts:
+                    portions -= d.serves if d.serves and d.serves <= portions else 1
+            continue
         if portions <= 0:
             break
         named = [d for d in menu.search(restaurant=restaurant, courses=menu.MAIN | menu.GROUP | {"суп"},

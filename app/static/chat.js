@@ -198,5 +198,19 @@
       add({ who: "bot", text: config.greeting });
       showExamples(true);
     }
+    orderFromMenu();
   });
+
+  // Кнопка «Заказать» на сайте-меню ведёт сюда: /chat?dish=MK063.
+  // Текст сообщения берём у сервера по id, а не из ссылки.
+  function orderFromMenu() {
+    var dish = new URLSearchParams(location.search).get("dish");
+    if (!dish) return;
+    window.history.replaceState(null, "", location.pathname);
+    if (!/^MK\d{3}$/i.test(dish)) return;
+    fetch("/chat/api/dish/" + encodeURIComponent(dish))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (data) { if (data && data.text) submit(data.text); })
+      .catch(function () { /* блюдо не нашлось: гость просто пишет сам */ });
+  }
 })();

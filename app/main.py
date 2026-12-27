@@ -2,6 +2,7 @@
 
 Запуск:  .venv/Scripts/python -m uvicorn app.main:app --port 8000
 Веб-чат:  http://localhost:8000/chat   (адрес / тоже ведёт туда)
+Меню:     http://localhost:8000/menu
 Проверка: http://localhost:8000/health , должно быть {"status": "ok"}.
 """
 
@@ -12,7 +13,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import db, receipts
+from app import db, receipts, site
 from app.channels import twilio, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -28,6 +29,7 @@ app = FastAPI(title="QUATATHON: AI-гид MK Family", lifespan=lifespan)
 app.include_router(twilio.router)
 app.include_router(web.router)
 app.include_router(receipts.router)
+app.include_router(site.router)
 
 
 @app.get("/health")

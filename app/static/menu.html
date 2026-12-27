@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B4F5C">
+  <meta name="robots" content="noindex">
+  <title>Меню ресторанов MK Family · демо</title>
+  <link rel="stylesheet" href="/menu/static/menu.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <div class="brand">
+        <h1>Меню ресторанов</h1>
+        <p>MK Family · Актобе · демо-версия</p>
+      </div>
+      <a class="to-chat" href="/chat" aria-label="Чат с гидом">
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+        <span>Чат с гидом</span>
+      </a>
+    </div>
+  </header>
+  <div class="ornament" aria-hidden="true"></div>
+
+  <main class="page">
+    <p id="status" class="status" aria-live="polite">Загружаю меню…</p>
+
+    <section aria-labelledby="rest-title">
+      <h2 id="rest-title" class="section-title">Рестораны и часы работы</h2>
+      <div id="restaurants" class="restaurants"></div>
+    </section>
+
+    <section class="filters" aria-label="Поиск и фильтры">
+      <label class="search">
+        <span class="visually-hidden">Поиск по названию и описанию</span>
+        <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M20 20l-4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input id="q" type="search" placeholder="Поиск: плов, рамен, сырники…" autocomplete="off">
+      </label>
+      <details id="more" class="more">
+        <summary>Фильтры</summary>
+        <div class="grid">
+          <label>Ресторан
+            <select id="restaurant"><option value="">Все рестораны</option></select>
+          </label>
+          <label>Раздел
+            <select id="category"><option value="">Все разделы</option></select>
+          </label>
+          <label>Цена от, ₸
+            <input id="min" type="number" inputmode="numeric" min="0" step="100" placeholder="0">
+          </label>
+          <label>Цена до, ₸
+            <input id="max" type="number" inputmode="numeric" min="0" step="100" placeholder="любая">
+          </label>
+          <label>Острота
+            <select id="spice">
+              <option value="">Любая</option>
+              <option value="mild">Без острого</option>
+              <option value="hot">Только острое</option>
+            </select>
+          </label>
+          <label>Сортировка
+            <select id="sort">
+              <option value="">Как в меню</option>
+              <option value="cheap">Сначала дешевле</option>
+              <option value="dear">Сначала дороже</option>
+            </select>
+          </label>
+        </div>
+        <fieldset class="allergens">
+          <legend>Не содержит в описании</legend>
+          <div id="allergens" class="checks"></div>
+          <p class="hint">Убираем блюда, где продукт назван в описании или обычно есть в соусе. Это не гарантия: полного состава в меню нет, его уточнит оператор.</p>
+        </fieldset>
+        <button type="button" id="clear" class="clear">Сбросить фильтры</button>
+      </details>
+    </section>
+
+    <p id="count" class="count" aria-live="polite"></p>
+    <div id="dishes" class="dishes"></div>
+    <button type="button" id="more-btn" class="more-btn" hidden>Показать ещё</button>
+
+    <p class="foot">Названия и цены взяты из базы меню. Фото блюд не показываем. Если продукта нет в описании, это не значит, что его нет в блюде: полный состав уточняет оператор. Заказ проверяет и подтверждает оператор.</p>
+  </main>
+  <script src="/menu/static/menu.js"></script>
+</body>
+</html>
