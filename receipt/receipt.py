@@ -4,15 +4,20 @@
 Нужен только Pillow:  pip install pillow
 Пример:               python receipt.py
 """
+import sys
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:                 # чтобы работал и запуск «python receipt.py»
+    sys.path.insert(0, str(ROOT))
+from app.delivery import is_free              # пороги бесплатной доставки живут только в delivery.py
 
 FONT = Path(__file__).parent / "fonts" / "Onest.ttf"
 W, M, PAD = 1080, 48, 60                      # ширина, поле вокруг чека, отступ внутри
 L, R = M + PAD, W - M - PAD                   # левый и правый край текста
 BG, PAPER, INK = "#0B4F5C", "#FFFFFF", "#10262B"
 MUTED, LINE, ACCENT, SOFT = "#5B7076", "#D5E0E2", "#FF8A3D", "#E8F3F4"
-FREE_FROM = {"city": 7000, "suburb": 15000}   # порог бесплатной доставки
 
 T = {
     "ru": dict(title="Ваш заказ", order="Заказ", delivery="Доставка", pickup="Самовывоз",
@@ -37,7 +42,7 @@ def totals(order):
     groups = []
     for r in order["restaurants"]:
         s = sum(i["price"] * i["qty"] for i in r["items"])
-        free = order["method"] == "delivery" and s >= FREE_FROM[order["zone"]]
+        free = order["method"] == "delivery" and is_free(s, order["zone"])
         groups.append({"name": r["name"], "sum": s, "free": free})
     return groups, sum(g["sum"] for g in groups)
 
