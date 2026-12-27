@@ -13,25 +13,32 @@ import re
 from dataclasses import dataclass
 
 from app import db
+from app.text import compact, norm
 
 CITY, SUBURB = "city", "suburb"
 
+# Посёлок Заречный, но не улица Заречная: «в Заречном», «Заречный, 5»
+_VILLAGE_ZARECHNY = re.compile(r"(?<!ул )(?<!улица )(?<!пер )(?<!переулок )(?<!пр )(?<!проспект )"
+                               r"\bзаречн(ый|ом|ого|ому|ым)\b")
+_SUBURB_WORDS = re.compile(r"\bпригород|\bза ?город|\bкала сыртында|\bзагородн")
+_CITY_WORDS = re.compile(r"\bпо городу\b|\bв городе\b|\bв черте города\b|^город$|\bкала ишинде\b|\bкалада\b")
 
-def _norm(text: str) -> str:
-    text = (text or "").lower().replace("ё", "е")
-    return re.sub(r"[\s\-]+", " ", text).strip()
 
+def guess_zone(text: str) -> str | None:
+    """Подсказка, а не решение: зону всегда спрашиваем у гостя вместе с адресом.
 
-def zone_for_address(address: str) -> str:
-    """Пригород, если в адресе названо место из списка в базе (Нур-Сити, Келешек,
-    Заречный, «пригород»), иначе город. Сравнение без учёта регистра, дефисов и ё."""
-    a = _norm(address)
-    for place in db.delivery_rules()["suburb"]:
-        p = _norm(place)
-        stem = p[:-2] if len(p) > 6 else p  # без окончания: «Заречный» ловит «в Заречном»
-        if stem in a:
-            return SUBURB
-    return CITY
+    SUBURB, если названо место за городом (Нур-Сити в любом написании, Келешек,
+    посёлок Заречный, «за городом», «пригород»); CITY, если гость прямо сказал
+    «по городу»; None, если по тексту не понять. Улица Заречная остаётся None:
+    это улица, а не посёлок."""
+    t = norm(text).replace(".", " ")
+    t = re.sub(r"\s+", " ", t)
+    c = compact(text)
+    if _SUBURB_WORDS.search(t) or "нурсити" in c or "келешек" in c or _VILLAGE_ZARECHNY.search(t):
+        return SUBURB
+    if _CITY_WORDS.search(t):
+        return CITY
+    return None
 
 
 def free_threshold(zone: str) -> int:

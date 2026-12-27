@@ -40,17 +40,31 @@ def test_thresholds_come_from_database():
     assert delivery.free_threshold(SUBURB) == 15000
 
 
-@pytest.mark.parametrize("address, zone", [
+@pytest.mark.parametrize("text, zone", [
+    # за городом в любом написании
     ("Нур-Сити, дом 5", SUBURB),
+    ("Нурсити 12", SUBURB),
+    ("Нұр-Сити", SUBURB),
     ("мкр нур сити 12", SUBURB),
+    ("за городом", SUBURB),
+    ("загород", SUBURB),
     ("в Заречном, ул. Тестовая 3", SUBURB),
+    ("посёлок Заречный, 7", SUBURB),
     ("Келешек, 14", SUBURB),
     ("пригород, дача", SUBURB),
-    ("ул. Тестовая, 1", CITY),
-    ("пр. Абилкайыр-хана, 10", CITY),
+    ("қала сыртында", SUBURB),
+    # прямо сказано «по городу»
+    ("по городу", CITY),
+    ("ул. Тестовая 1, по городу", CITY),
+    # улица Заречная — это не посёлок Заречный
+    ("ул. Заречная, 5", None),
+    ("улица Заречная 5", None),
+    # по адресу не понять: бот обязательно спросит
+    ("ул. Тестовая, 1", None),
+    ("пр. Абилкайыр-хана, 10", None),
 ])
-def test_zone_for_address(address, zone):
-    assert delivery.zone_for_address(address) == zone
+def test_guess_zone_is_only_a_hint(text, zone):
+    assert delivery.guess_zone(text) == zone
 
 
 def test_unknown_zone():
