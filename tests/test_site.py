@@ -135,6 +135,13 @@ def test_no_foreign_photos_or_external_resources():
     assert "innerHTML" not in js            # текст из базы выводим только через textContent
 
 
+def test_links_between_chat_and_menu():
+    chat = client.get("/chat").text
+    page = client.get("/menu").text
+    assert chat.count('href="/menu"') >= 2       # шапка и подсказка у примеров
+    assert page.count('href="/chat"') >= 2       # шапка и «Напишите гиду»
+
+
 def test_order_button_leads_to_chat_with_dish():
     js = client.get("/menu/static/menu.js").text
     assert '"/chat?dish="' in js

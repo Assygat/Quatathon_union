@@ -72,6 +72,25 @@ body {
 }
 .reset:hover { background: rgba(255, 255, 255, 0.12); }
 
+.actions { display: flex; align-items: center; gap: 8px; }
+.menu-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--orange);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+  transition: background-color 0.2s ease;
+}
+.menu-link:hover { background: #F57A28; }
+.menu-hint { margin: 8px 0 0; font-size: 14px; color: var(--muted); }
+.menu-hint a { color: var(--teal); font-weight: 600; }
+
 .ornament {
   height: 14px;
   background:
@@ -253,6 +272,7 @@ body {
 @media (max-width: 420px) {
   .reset span { display: none; }
   .reset { width: 44px; padding: 0; justify-content: center; }
+  .brand h1 { font-size: 18px; }
   .msg { max-width: 94%; }
 }
 
