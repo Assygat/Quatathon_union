@@ -1,2 +1,8 @@
+fastapi>=0.168
+uvicorn>=0.58
+twilio>=9.14
+python-multipart>=0.0.37
+python-dotenv>=1.2
 pillow>=13
+httpx>=0.29
 pytest>=9
