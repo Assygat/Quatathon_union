@@ -99,7 +99,7 @@ def test_state_ignores_unknown_fields():
 def test_failed_message_releases_queue(monkeypatch):
     user = "guest-crash"
     monkeypatch.setattr(engine, "respond", lambda *a: 1 / 0)
-    with pytest.raises(ZeroDivisionError):
-        engine.handle(msg("сломай", user))
+    assert engine.handle(msg("сломай", user)) == engine.t("ru", "error")   # бот не молчит
+    assert storage.load_state(user) is None                                  # и не пишет сломанное состояние
     monkeypatch.setattr(engine, "respond", lambda state, m, at: "дальше")
     assert engine.handle(msg("дальше", user)) == "дальше"   # очередь не зависла

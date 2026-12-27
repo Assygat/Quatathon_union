@@ -1,4 +1,4 @@
-"""Эхо-бот Twilio: подпись, повторы, нетекстовые сообщения, лимит сообщений."""
+"""Канал Twilio: подпись, повторы, нетекстовые сообщения, лимит сообщений."""
 
 import logging
 import sys
@@ -63,10 +63,13 @@ def post(client, data, signature=None):
     return client.post(twilio.PATH, data=data, headers={"X-Twilio-Signature": sig})
 
 
-def test_echo(client, env):
+def test_reply_comes_from_engine(client, env):
     r = post(client, params())
     assert r.status_code == 200 and "<Response>" in r.text
-    assert env.messages.sent == [{"from_": "whatsapp:+14155238886", "to": GUEST, "body": "Сәлем! Нас двое"}]
+    assert len(env.messages.sent) == 1
+    sent = env.messages.sent[0]
+    assert sent["from_"] == "whatsapp:+14155238886" and sent["to"] == GUEST
+    assert "сумму" in sent["body"]          # «нас двое» понято, бот спрашивает бюджет
 
 
 def test_bad_signature_rejected(client, env):
@@ -93,7 +96,7 @@ def test_duplicate_message_sid_answered_once(client, env):
 def test_different_messages_both_answered(client, env):
     post(client, params(sid="SM1"))
     post(client, params(sid="SM2", body="ещё"))
-    assert [m["body"] for m in env.messages.sent] == ["Сәлем! Нас двое", "ещё"]
+    assert len(env.messages.sent) == 2      # на каждое сообщение ровно один ответ
 
 
 @pytest.mark.parametrize("extra", [

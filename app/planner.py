@@ -63,9 +63,10 @@ def _mains(restaurant: str, filters: dict, kids: bool) -> list[Dish]:
 
 
 def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = None, no_spicy: bool = False,
-         allergens=(), avoid=(), vegetarian: bool = False, kids: bool = False) -> Plan | None:
+         allergens=(), avoid=(), vegetarian: bool = False, kids: bool = False, must=()) -> Plan | None:
     """Набор для people человек не дороже budget. None, если в ресторане
-    нет ни одного подходящего основного блюда."""
+    нет ни одного подходящего основного блюда. must: начала названий блюд,
+    которые гость назвал сам («плов»): одно такое блюдо кладём первым."""
     if people < 1 or budget < 0:
         raise ValueError("Нужно хотя бы 1 человек и неотрицательный бюджет")
     filters = dict(cuisine=cuisine, no_spicy=no_spicy, allergens=allergens, avoid=avoid, vegetarian=vegetarian)
@@ -95,6 +96,21 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
                 used.add(g.id)
                 remaining -= g.price
                 portions -= g.serves
+
+    # 1а. Блюдо, которое гость назвал сам
+    for stem in must:
+        if portions <= 0:
+            break
+        named = [d for d in menu.search(restaurant=restaurant, courses=menu.MAIN | menu.GROUP | {"суп"},
+                                        name_words=[stem], **{**filters, "cuisine": None})
+                 if d.id not in used and d.price <= remaining - cheapest.price * (portions - 1)]
+        named = [d for d in named if not d.ask_operator] or named
+        if named:
+            dish = min(named, key=lambda d: (d.price, d.id))
+            _add(result.lines, dish)
+            used.add(dish.id)
+            remaining -= dish.price
+            portions -= dish.serves if dish.serves and dish.serves <= portions else 1
 
     # 2. Основное каждому
     pool = max(remaining * MAIN_SHARE, cheapest.price * portions)

@@ -41,6 +41,17 @@ def guess_zone(text: str) -> str | None:
     return None
 
 
+def stated_zone(text: str) -> str | None:
+    """Зона, которую гость назвал прямо: «по городу», «за город», «пригород».
+    Название места («Нурсити 12») сюда не входит: это только подсказка guess_zone."""
+    t = re.sub(r"\s+", " ", norm(text).replace(".", " ")).strip()
+    if _SUBURB_WORDS.search(t):
+        return SUBURB
+    if _CITY_WORDS.search(t):
+        return CITY
+    return None
+
+
 def free_threshold(zone: str) -> int:
     rules = db.delivery_rules()
     if zone == CITY:

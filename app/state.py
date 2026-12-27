@@ -14,6 +14,7 @@ class DialogState:
     lang: str = "ru"                    # "ru" или "kk"
     cuisine: str | None = None          # ключ кухни из menu.CUISINES
     budget: int | None = None           # на всех гостей, ₸
+    budget_pp: int | None = None        # «по 2 000 на человека», пока не знаем, сколько людей
     people: int | None = None
     spicy_ok: bool | None = None        # None: не спрашивали; False: без острого
     allergens: list[str] = field(default_factory=list)   # орехи, молочное, ...
@@ -21,6 +22,7 @@ class DialogState:
     vegetarian: bool = False
     kids: bool = False
     restaurant: str | None = None
+    want: list[str] = field(default_factory=list)        # блюда, которые гость назвал сам: «плов»
     cart: list[list] = field(default_factory=list)       # [[id, qty], ...]
     over_budget: bool = False           # набор дороже бюджета (честно сказали гостю)
     method: str | None = None           # "delivery" или "pickup"
@@ -29,11 +31,13 @@ class DialogState:
     time: str | None = None             # ISO-время получения
     suggested_time: str | None = None   # предложили ближайшее реальное время, ждём «да»
     payment: str | None = None
+    branch: str | None = None           # адрес филиала для самовывоза
     status: str = "new"                 # new → proposed → method → details → confirm → done / operator
     upsell_offer: str | None = None     # id предложенной допродажи, ждём ответа
     upsell_done: bool = False           # допродажу уже предлагали в этом заказе
     upsell_declined: bool = False       # гость отказался: больше не предлагать
     order_id: int | None = None
+    asked: list[str] = field(default_factory=list)       # что уже спрашивали: не спрашивать дважды
     turns: int = 0                      # сколько сообщений гостя обработано
 
     def to_dict(self) -> dict:

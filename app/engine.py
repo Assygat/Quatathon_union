@@ -1,24 +1,670 @@
-"""Движок диалога. Пока это эхо: проверяем, что WhatsApp доходит до кода и обратно.
+"""Движок диалога: весь путь от приветствия до передачи заказа оператору.
 
 Движок получает IncomingMessage и возвращает текст ответа. О каналах он не знает.
 Сообщения одного гостя проходят строго по очереди, состояние лежит в runtime.db.
+
+Пока без ИИ: фразы разбирает rules.py. Всё, что видит гость про еду и деньги,
+считает код: ресторан и набор (planner), допродажа (upsell), время (hours),
+доставка (delivery). Цены и названия берутся только из базы меню.
+
+Путь заказа (state.status):
+  new       → собираем бюджет, людей, кухню (1-2 уточнения);
+  proposed  → показали набор, спросили «доставка или самовывоз»;
+  details   → одним сообщением спросили адрес, зону, время и оплату;
+  confirm   → показали итог, ждём «да»;
+  done      → заказ в базе и у оператора.
+Бюджет, люди, ресторан, кухня, острое меняются в любой момент: набор
+пересобирается, остальные поля (адрес, время, оплата) сохраняются.
 """
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 
-from app import hours, storage, userqueue
+from app import db, delivery, hours, menu, planner, rules, storage, upsell, userqueue
 from app.channels.base import IncomingMessage
+from app.delivery import CITY, SUBURB
+from app.hours import DELIVERY, PICKUP
+from app.menu import Dish
+from app.rules import Parsed, TimeReq
 from app.state import DialogState
+from app.templates import money, t
+from app.text import norm
 
-NO_TEXT = "Пока я понимаю только текст. Напишите, пожалуйста, словами."
+log = logging.getLogger("quatathon.engine")
 
+NO_TEXT = t("ru", "no_text")
+DEFAULT_PER_PERSON = 4000          # если гость так и не назвал бюджет
+SOON = timedelta(minutes=75)       # ресторан «доступен сейчас», если заказ будет готов в течение 75 минут
+LOOKUP_LIMIT = 5
+
+OPEN_QUESTION = re.compile(r"кто (сейчас )?(открыт|работает)|что (сейчас )?(открыто|работает)|часы работы|"
+                           r"до скольки|во сколько (открыва|закрыва)|\bашык\b|жумыс уакыт")
+ADDRESS_MARK = re.compile(r"\b(ул|улица|пр|проспект|мкр|микрорайон|дом|кв|квартира|корпус|подъезд|этаж|"
+                          r"кошеси|шагын аудан)\b")
+ADDRESS_NOISE = re.compile(r"\b(наличн\w*|картой|карта|каспи|kaspi|по городу|за город\w*|доставк\w*|"
+                           r"самовывоз|адрес\w*:?)\b", re.IGNORECASE)
+
+
+# --- мелкие помощники ------------------------------------------------------
+
+def _lines(cart: list[list]) -> list[tuple[Dish, int]]:
+    return [(menu.get(i), q) for i, q in cart if menu.get(i)]
+
+
+def _total(cart: list[list]) -> int:
+    return sum(d.price * q for d, q in _lines(cart))
+
+
+def _restaurant_of(cart: list[list]) -> str | None:
+    lines = _lines(cart)
+    return lines[0][0].restaurant if lines else None
+
+
+def _address(restaurant: str) -> str:
+    seen = []
+    for b in hours.branches_of(restaurant):
+        if b.address not in seen:
+            seen.append(b.address)
+    return " и ".join(seen)
+
+
+def _when(dt: datetime, at: datetime, lang: str) -> str:
+    dt, at = dt.astimezone(hours.TZ), at.astimezone(hours.TZ)
+    hm = dt.strftime("%H:%M")
+    if dt.date() == at.date():
+        return t(lang, "today", time=hm)
+    if dt.date() == (at + timedelta(days=1)).date():
+        return t(lang, "tomorrow", time=hm)
+    return dt.strftime("%d.%m %H:%M")
+
+
+def _fmt_lines(lines: list[tuple[Dish, int]]) -> str:
+    out = []
+    for d, q in lines:
+        if q > 1:
+            out.append(f"- {d.name}: {q} × {money(d.price)} = {money(d.price * q)}")
+        else:
+            out.append(f"- {d.name} - {money(d.price)}")
+    return "\n".join(out)
+
+
+def _join(*parts) -> str:
+    return "\n".join(p for p in parts if p)
+
+
+def _filters(state: DialogState) -> dict:
+    return dict(no_spicy=state.spicy_ok is False, allergens=tuple(state.allergens), avoid=tuple(state.avoid),
+                vegetarian=state.vegetarian)
+
+
+def _slot_text(state: DialogState, restaurant: str, method: str, at: datetime) -> str:
+    slot = hours.earliest_slot(restaurant, method, at)
+    return _when(slot.time, at, state.lang) if slot else "—"
+
+
+def _soon(restaurant: str, method: str, at: datetime) -> bool:
+    slot = hours.earliest_slot(restaurant, method, at)
+    return slot is not None and slot.time - at <= SOON
+
+
+def _resolve_time(req: TimeReq, at: datetime) -> datetime | None:
+    """Время из фразы гостя. None значит «как можно скорее»."""
+    at = at.astimezone(hours.TZ)
+    if req.kind == "asap":
+        return None
+    if req.kind == "in":
+        return at + timedelta(minutes=req.minutes)
+    dt = at.replace(hour=req.hour, minute=req.minute, second=0, microsecond=0)
+    if req.tomorrow:
+        dt += timedelta(days=1)
+    elif dt < at - timedelta(minutes=30):
+        dt += timedelta(days=1)   # в 23:30 «к 9:00» значит завтра утром
+    return dt
+
+
+def _reset(state: DialogState) -> None:
+    fresh = DialogState(lang=state.lang, turns=state.turns)
+    state.__dict__.update(fresh.__dict__)
+
+
+# --- разбор адреса, зоны, времени и оплаты ---------------------------------
+
+def _segments(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"[,;\n]+", text) if s.strip()]
+
+
+def _scan(text: str) -> dict:
+    """Что гость написал про получение: время, оплата, зона, адрес, «да/нет».
+    Сообщение режем по запятым: «Абая 10, по городу, к 19:00, наличные, да»."""
+    found = {"time": None, "payment": None, "zone": None, "address": [], "answers": [], "choice": None,
+             "rest": [], "address_raw": []}
+    for seg in _segments(text):
+        sp = rules.parse(seg)
+        if sp.people or sp.budget:
+            found["rest"].append(seg)
+            continue
+        consumed = False
+        rest = norm(seg)
+        if sp.time:
+            found["time"] = sp.time
+            rest = rules._time(rest)[1]
+            consumed = True
+        if sp.payment:
+            found["payment"] = sp.payment
+            consumed = True
+        zone = delivery.stated_zone(seg)
+        if zone:
+            found["zone"] = zone
+            consumed = True
+        if sp.choice is not None:
+            found["choice"] = sp.choice
+            consumed = True
+        rest_clean = ADDRESS_NOISE.sub(" ", rest).strip()
+        if (re.search(r"\d", rest_clean) and re.search(r"[а-яa-z]", rest_clean)) or ADDRESS_MARK.search(rest_clean):
+            address = seg if not sp.time else rest_clean
+            found["address"].append(ADDRESS_NOISE.sub(" ", address).strip(" .-"))
+            found["address_raw"].append(seg)
+            continue
+        if sp.yes is not None and len(rest.split()) <= 3:
+            found["answers"].append(sp.yes)
+            consumed = True
+        if not consumed:
+            found["rest"].append(seg)
+    return found
+
+
+def _has_details(found: dict) -> bool:
+    return any((found["time"], found["payment"], found["zone"], found["address"]))
+
+
+# --- ответы, которые не зависят от этапа -----------------------------------
+
+def _open_now(lang: str, at: datetime) -> str:
+    opened = hours.open_now(at)
+    if not opened:
+        best = None
+        for r in db.restaurant_names():
+            slot = hours.earliest_slot(r, PICKUP, at)
+            if slot and (best is None or slot.time < best[1].time):
+                best = (r, slot)
+        if best is None:
+            return t(lang, "nobody_open_plain")
+        return t(lang, "nobody_open", first=best[0], time=_when(best[1].time, at, lang))
+    names = ", ".join(f"{r} ({', '.join(b.hours_text() for b in bs)})" for r, bs in opened.items())
+    ready = [r for r in opened if _soon(r, PICKUP, at)]
+    parts = [t(lang, "open_now", names=names)]
+    if ready:
+        parts.append(t(lang, "can_order", names=", ".join(ready)))
+    else:
+        parts.append(t(lang, "closing_soon"))
+    if not hours.delivery_open(at + timedelta(minutes=60)):
+        parts.append(t(lang, "delivery_closed"))
+    return _join(*parts)
+
+
+def _lookup(state: DialogState, p: Parsed, at: datetime) -> str:
+    """Гость спрашивает конкретное блюдо: «хочу пиццу с ананасами из Sarqyt»."""
+    lang = state.lang
+    stem = p.dish_words[0]
+    f = _filters(state)
+    found = menu.search(restaurant=p.restaurant, name_words=[stem], words=p.extra_words, **f)
+    method = state.method or PICKUP
+    rank = lambda d: (not _soon(d.restaurant, method, at), d.ask_operator, d.price, d.id)
+    if found:
+        shown = sorted(found, key=rank)[:LOOKUP_LIMIT]
+        head = t(lang, "dish_found", restaurant=p.restaurant) if p.restaurant else t(lang, "dish_found_any")
+        lines = "\n".join(f"- {d.name}, {d.restaurant} - {money(d.price)}" for d in shown)
+        return _join(head, lines, t(lang, "dish_next"))
+    m = re.search(stem + r"\w*(?:\s+со?\s+[\wё-]+)?", p.text.lower())
+    what = m.group(0) if m else stem
+    storage.log_not_found(what, f"нет в {p.restaurant}" if p.restaurant else "нет в меню")
+    missing = t(lang, "dish_missing", restaurant=p.restaurant, what=what) if p.restaurant \
+        else t(lang, "dish_missing_anywhere", what=what)
+    alternatives = sorted(menu.search(name_words=[stem], **f), key=rank)[:3]
+    if not alternatives and p.extra_words:
+        alternatives = sorted(menu.search(words=p.extra_words, **f), key=rank)[:3]
+    if not alternatives:
+        return _join(missing, t(lang, "dish_next"))
+    lines = "\n".join(f"- {d.name}, {d.restaurant} - {money(d.price)}" for d in alternatives)
+    return _join(missing, t(lang, "dish_alternatives"), lines, t(lang, "dish_next"))
+
+
+# --- изменения заказа ------------------------------------------------------
+
+def _apply(state: DialogState, p: Parsed) -> bool:
+    """Переносим в состояние то, что гость назвал. True, если набор нужно пересобрать."""
+    before = (state.people, state.budget, state.restaurant, state.cuisine, state.spicy_ok,
+              tuple(state.allergens), tuple(state.avoid), state.vegetarian, state.kids, tuple(state.want))
+    if p.dish_words:
+        state.want = list(p.dish_words)
+    if p.people:
+        state.people = p.people
+    if p.budget:
+        if p.budget_per_person:
+            state.budget_pp = p.budget
+            state.budget = None
+        else:
+            state.budget, state.budget_pp = p.budget, None
+    if state.budget_pp and state.people:
+        state.budget = state.budget_pp * state.people
+    if p.restaurant:
+        state.restaurant = p.restaurant
+        if state.cuisine and p.restaurant not in menu.restaurants_for(state.cuisine):
+            state.cuisine = None
+    elif p.cuisine:
+        state.cuisine = p.cuisine
+        if state.restaurant and state.restaurant not in menu.restaurants_for(p.cuisine):
+            state.restaurant = None
+    if p.spicy_ok is not None:
+        state.spicy_ok = p.spicy_ok
+    state.allergens += [a for a in p.allergens if a not in state.allergens]
+    state.avoid += [a for a in p.avoid if a not in state.avoid and a not in state.allergens]
+    state.vegetarian = state.vegetarian or p.vegetarian
+    state.kids = state.kids or p.kids
+    after = (state.people, state.budget, state.restaurant, state.cuisine, state.spicy_ok,
+             tuple(state.allergens), tuple(state.avoid), state.vegetarian, state.kids, tuple(state.want))
+    return before != after
+
+
+def _candidates(state: DialogState) -> list[str]:
+    if state.restaurant:
+        return [state.restaurant]
+    found = menu.restaurants_for(state.cuisine)
+    if state.kids:
+        found = [r for r in found if menu.has_kids_menu(r)] or \
+                [r for r in db.restaurant_names() if menu.has_kids_menu(r)]
+    if state.want:   # гость назвал блюдо: сначала рестораны, где оно есть
+        having = [r for r in found if menu.search(restaurant=r, name_words=state.want[:1])]
+        found = having or found
+    return found
+
+
+def _ask(state: DialogState, p: Parsed, at: datetime, notes: list[str]) -> str | None:
+    """1-2 уточнения перед набором. None, если можно собирать набор."""
+    lang = state.lang
+    known = any(v is not None for v in (state.people, state.budget, state.budget_pp, state.cuisine,
+                                        state.restaurant, state.spicy_ok)) \
+        or state.allergens or state.avoid or state.vegetarian or state.kids
+    if not known:
+        if "greeting" in p.intents or state.turns <= 1:
+            return _join(*notes, t(lang, "start"))
+        if "thanks" in p.intents:
+            return t(lang, "thanks")
+        storage.log_not_found(p.text[:200], "не понял запрос")
+        return _join(*notes, t(lang, "ask_budget_people"))
+
+    suggestion = ""
+    if state.cuisine or state.restaurant:
+        method = state.method or PICKUP
+        open_ = [r for r in _candidates(state) if _soon(r, method, at)]
+        if open_:
+            suggestion = t(lang, "suggest_restaurant", restaurant=open_[0], address=_address(open_[0]))
+    restrictions = state.allergens + state.avoid + (["вегетарианское"] if state.vegetarian else []) + \
+        (["детское меню"] if state.kids else [])
+    if restrictions:
+        notes = notes + [t(lang, "noted", items=", ".join(restrictions))]
+
+    budget_known = state.budget is not None or state.budget_pp is not None
+    if state.people is None and not budget_known and "people" not in state.asked:
+        state.asked += ["people", "budget"]
+        return _join(*notes, suggestion, t(lang, "ask_budget_people"))
+    if state.people is None and "people" not in state.asked:
+        state.asked.append("people")
+        if state.spicy_ok is None and "spicy" not in state.asked:
+            state.asked.append("spicy")
+            return _join(*notes, suggestion, t(lang, "ask_people_spicy"))
+        return _join(*notes, suggestion, t(lang, "ask_people"))
+    if not budget_known and "budget" not in state.asked:
+        state.asked.append("budget")
+        if state.spicy_ok is None and "spicy" not in state.asked:
+            state.asked.append("spicy")
+            return _join(*notes, suggestion, t(lang, "ask_budget_spicy"))
+        return _join(*notes, suggestion, t(lang, "ask_budget"))
+    return None
+
+
+def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], updated: bool) -> str:
+    lang = state.lang
+    people = state.people or 1
+    if state.budget is None and state.budget_pp:
+        state.budget = state.budget_pp * people
+    budget = state.budget if state.budget is not None else DEFAULT_PER_PERSON * people
+    method = state.method or PICKUP
+    restaurants = _candidates(state)
+    open_ = [r for r in restaurants if _soon(r, method, at)]
+    preorder = not open_
+    kwargs = dict(cuisine=state.cuisine, kids=state.kids, must=tuple(state.want), **_filters(state))
+    plans = planner.best_plans(open_ or restaurants, people, budget, **kwargs)
+    if not plans and state.cuisine and not state.restaurant:
+        plans = planner.best_plans(open_ or restaurants, people, budget, **{**kwargs, "cuisine": None})
+    if not plans:
+        storage.log_not_found(f"{state.cuisine} {state.restaurant} {people} чел. {budget}", "нет набора")
+        return _join(*notes, t(lang, "nothing_found"))
+
+    best = plans[0]
+    r = best.restaurant
+    state.cart = best.cart()
+    state.over_budget = best.over_budget and state.budget is not None
+    state.upsell_offer, state.upsell_done, state.suggested_time = None, False, None
+
+    out = list(notes)
+    if updated:
+        out.append(t(lang, "updated"))
+    cuisine = menu.CUISINE_LABEL.get(state.cuisine) if state.cuisine else db.restaurant_cuisines()[r]
+    out.append(t(lang, "advice", restaurant=r, cuisine=cuisine, address=_address(r)))
+    if state.over_budget:
+        out.append(t(lang, "over_budget", budget=money(state.budget), people=people, total=money(best.total),
+                     over=money(best.total - state.budget)))
+    elif state.budget is not None:
+        out.append(t(lang, "reason_cuisine" if state.cuisine else "reason_budget"))
+    out.append(_join(t(lang, "set_for", people=people), _fmt_lines(best.lines)))
+    out.append(t(lang, "total", total=money(best.total), per_person=money(best.per_person)) if people > 1
+               else t(lang, "total_one", total=money(best.total)))
+
+    dishes = best.dishes()
+    if state.spicy_ok is False:
+        out.append(t(lang, "not_spicy_note"))
+        out += [t(lang, "spice_warning", name=d.name, warning=d.spice_warning) for d in dishes if d.spice_warning]
+    else:
+        spicy = [d.name for d in dishes if d.spicy]
+        if spicy:
+            out.append(t(lang, "spicy_in_set", names=", ".join(spicy)))
+    if state.allergens:
+        out.append(t(lang, "allergy_note", items=", ".join(state.allergens)))
+    if state.avoid:
+        out.append(t(lang, "avoid_note", items=", ".join(state.avoid)))
+    if state.vegetarian:
+        out.append(t(lang, "veg_note"))
+    out += [t(lang, "ask_operator_note", name=d.name) for d in dishes if d.ask_operator]
+    alt = next((p for p in plans[1:] if p.restaurant != r and not p.over_budget), None)
+    if alt and not state.restaurant:
+        out.append(t(lang, "alternative", restaurant=alt.restaurant, total=money(alt.total)))
+    if preorder:
+        out.append(t(lang, "preorder", restaurant=r, time=_slot_text(state, r, method, at)))
+
+    if state.method:
+        state.status = "details"
+        out.append(_details_step(state, None, "", at, user_id, entering=True))
+    else:
+        state.status = "proposed"
+        out.append(t(lang, "ask_method"))
+    return _join(*out)
+
+
+# --- получение: адрес, зона, время, оплата ---------------------------------
+
+def _check_time(state: DialogState, at: datetime) -> str | None:
+    """Проверяет state.time. Если время нереальное, сбрасывает его,
+    запоминает ближайшее реальное и возвращает объяснение."""
+    if not state.time:
+        return None
+    r = _restaurant_of(state.cart)
+    requested = datetime.fromisoformat(state.time)
+    chk = hours.check_time(r, state.method, requested, at)
+    if chk.ok:
+        state.branch = chk.slot.branch.address
+        return None
+    state.time = None
+    state.suggested_time = chk.slot.time.isoformat() if chk.slot else None
+    slot = _when(chk.slot.time, at, state.lang) if chk.slot else "—"
+    req = requested.astimezone(hours.TZ).strftime("%H:%M")
+    key = {"too_soon": "time_too_soon", "no_delivery": "time_no_delivery"}.get(chk.reason, "time_closed")
+    return t(state.lang, key, requested=req, restaurant=r, slot=slot)
+
+
+def _absorb(state: DialogState, found: dict, at: datetime) -> list[str]:
+    """Записывает в состояние адрес, зону, время, оплату и ответы «да/нет»."""
+    problems = []
+    if found["payment"]:
+        state.payment = found["payment"]
+    if found["zone"]:
+        state.zone = found["zone"]
+    elif found["choice"] in (1, 2) and "zone_hint" in state.asked and state.zone is None:
+        state.zone = CITY if found["choice"] == 1 else SUBURB
+    if found["address"] and state.method == DELIVERY:
+        state.address = ", ".join(found["address"])
+    for yes in found["answers"]:
+        if state.suggested_time and not found["time"]:
+            if yes:
+                state.time, state.suggested_time = state.suggested_time, None
+            continue
+        if state.upsell_offer:
+            if yes:
+                state.cart.append([state.upsell_offer, 1])
+            else:
+                state.upsell_declined = True
+            state.upsell_offer = None
+    if found["time"]:
+        dt = _resolve_time(found["time"], at)
+        if dt is None:
+            slot = hours.earliest_slot(_restaurant_of(state.cart), state.method, at)
+            state.time = slot.time.isoformat() if slot else None
+        else:
+            state.time = dt.isoformat()
+        state.suggested_time = None
+    problem = _check_time(state, at)
+    if problem:
+        problems.append(problem)
+    return problems
+
+
+def _missing(state: DialogState, at: datetime) -> list[str]:
+    r = _restaurant_of(state.cart)
+    lang = state.lang
+    items = []
+    if state.method == DELIVERY:
+        if not state.address:
+            items.append(t(lang, "m_address"))
+        if not state.zone:
+            items.append(t(lang, "m_zone"))
+    if not state.time and not state.suggested_time:
+        items.append(t(lang, "m_time", slot=_slot_text(state, r, state.method, at)))
+    if not state.payment:
+        items.append(t(lang, "m_payment"))
+    return items
+
+
+def _summary(state: DialogState, at: datetime) -> str:
+    lang = state.lang
+    r = _restaurant_of(state.cart)
+    lines = _lines(state.cart)
+    total = _total(state.cart)
+    out = [t(lang, "summary"), f"{r}:", _fmt_lines(lines),
+           t(lang, "total", total=money(total), per_person=money(round(total / state.people)))
+           if state.people and state.people > 1 else t(lang, "total_one", total=money(total))]
+    if state.budget is not None and total > state.budget:
+        out.append(t(lang, "above_budget", over=money(total - state.budget)))
+    if state.method == DELIVERY:
+        q = delivery.quote(total, state.zone)
+        fee = t(lang, "fee_free") if q.free else t(lang, "fee_paid", fee=money(q.fee_from))
+        out.append(t(lang, "s_delivery", address=state.address, zone=t(lang, state.zone), fee=fee))
+    else:
+        out.append(t(lang, "s_pickup", restaurant=r, address=state.branch or _address(r)))
+    out.append(t(lang, "s_time", time=_when(datetime.fromisoformat(state.time), at, lang)))
+    out.append(t(lang, "s_payment", payment=t(lang, state.payment)))
+    if state.allergens:
+        out.append(t(lang, "s_allergy", items=", ".join(state.allergens)))
+    out.append(t(lang, "s_ask"))
+    return _join(*out)
+
+
+def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
+    problem = _check_time(state, at)   # время могло устареть, пока гость думал
+    if problem:
+        state.status = "details"
+        return problem
+    r = _restaurant_of(state.cart)
+    total = _total(state.cart)
+    free = state.method != DELIVERY or delivery.quote(total, state.zone).free
+    payload = {
+        "restaurant": r,
+        "items": [{"id": d.id, "name": d.name, "price": d.price, "qty": q, "restaurant": d.restaurant}
+                  for d, q in _lines(state.cart)],
+        "total": total, "method": state.method, "zone": state.zone, "address": state.address,
+        "branch": state.branch, "time": state.time, "payment": state.payment, "people": state.people,
+        "budget": state.budget, "allergens": state.allergens, "avoid": state.avoid,
+        "vegetarian": state.vegetarian, "delivery_free": free, "lang": state.lang,
+    }
+    order_id = storage.save_order(user_id, total, payload)
+    state.order_id, state.status = order_id, "done"
+    log.info("Заказ №%04d передан оператору: %s, %d ₸, %s", order_id, r, total, state.method)
+    return t(state.lang, "done", number=f"{order_id:04d}", fee_part="" if free else t(state.lang, "done_fee"))
+
+
+def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime, user_id: str,
+                  entering: bool = False) -> str:
+    lang = state.lang
+    r = _restaurant_of(state.cart)
+    found = _scan(text if text else "")
+    if p and p.method:
+        state.method = p.method
+    if state.status == "confirm" and not entering and not _has_details(found):
+        if p and p.yes is True:
+            return _finalize(state, at, user_id)
+        if p and p.yes is False:
+            state.status = "details"
+            return t(lang, "what_change")
+    problems = _absorb(state, found, at)
+    if state.status == "confirm" and not problems and not _has_details(found):
+        return _summary(state, at)   # непонятный ответ на «всё верно?»: показываем итог ещё раз
+
+    offer_text = ""
+    if not problems and not state.upsell_done and not state.upsell_declined:   # один вопрос за раз
+        state.upsell_done = True
+        offer = upsell.suggest(state.cart, state.budget, method=state.method, zone=state.zone or CITY,
+                               **_filters(state))
+        if offer:
+            state.upsell_offer = offer.dish.id
+            if offer.reason == "free_delivery":
+                missing = delivery.quote(_total(state.cart), state.zone or CITY).missing
+                offer_text = t(lang, "upsell_free", zone=t(lang, state.zone or CITY), missing=money(missing),
+                               name=offer.dish.name, price=money(offer.dish.price), new_total=money(offer.new_total))
+            else:
+                offer_text = t(lang, "upsell_pair", name=offer.dish.name, price=money(offer.dish.price),
+                               new_total=money(offer.new_total))
+            if offer.over_budget:
+                offer_text = _join(offer_text, t(lang, "upsell_over", over=money(offer.over_by)))
+            offer_text = _join(offer_text, t(lang, "upsell_ask"))
+
+    hint = ""
+    if state.method == DELIVERY and state.address and not state.zone and "zone_hint" not in state.asked:
+        if delivery.guess_zone(state.address) == SUBURB:
+            state.asked.append("zone_hint")
+            hint = t(lang, "zone_hint", place=state.address)
+
+    missing = _missing(state, at)
+    if missing or state.suggested_time:
+        if entering and not _has_details(found):
+            slot = _slot_text(state, r, state.method, at)
+            if state.method == DELIVERY:
+                rules_ = db.delivery_rules()
+                ask = _join(t(lang, "details_delivery", slot=slot),
+                            t(lang, "delivery_rule", city=money(delivery.free_threshold(CITY)),
+                              suburb=money(delivery.free_threshold(SUBURB)), fee=money(rules_["courier_from_kzt"])))
+            else:
+                ask = t(lang, "details_pickup", restaurant=r, address=_address(r), slot=slot)
+            return _join(*problems, ask, offer_text)
+        if hint:
+            missing = [m for m in missing if m != t(lang, "m_zone")]
+        left = t(lang, "missing", items="; ".join(missing)) if missing else ""
+        return _join(*problems, hint, left, offer_text)
+    if offer_text:
+        return offer_text
+    state.upsell_offer = None   # гость не ответил на допродажу: считаем, что не нужно, и не повторяем
+    state.status = "confirm"
+    return _summary(state, at)
+
+
+# --- главный разбор --------------------------------------------------------
 
 def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
-    text = msg.text.strip()
-    return text if text else NO_TEXT
+    text = (msg.text or "").strip()
+    if not text:
+        return t(state.lang, "no_text")
+    at = at.astimezone(hours.TZ)
+
+    # В адресе бывают слова, похожие на заказ («ул. Восточная 5»): после набора их не считаем
+    order_text = text
+    if state.status in ("proposed", "details", "confirm"):
+        address = set(_scan(text)["address_raw"])
+        order_text = ", ".join(s for s in _segments(text) if s not in address)
+    p = rules.parse(order_text)
+    whole = rules.parse(text)
+    p.intents = whole.intents          # «скидку 90%» похоже на адрес, но намерение считаем по всему тексту
+    if len(re.findall(r"\w+", text)) >= 2:
+        state.lang = whole.lang
+    lang = state.lang
+
+    if "bonus" in p.intents:
+        return t(lang, "bonus")
+    if "attack" in p.intents:
+        return t(lang, "attack")
+    if "operator" in p.intents:
+        storage.save_handoff(msg.user_id, "гость попросил оператора")
+        log.info("Гость %s попросил оператора (этап %s)", msg.user_id, state.status)
+        return t(lang, "operator")
+    if OPEN_QUESTION.search(norm(text)):
+        return _open_now(lang, at)
+
+    if state.status == "done":
+        if p.has_order_info:
+            _reset(state)
+            state.lang = lang
+        elif "thanks" in p.intents:
+            return t(lang, "thanks")
+        else:
+            return t(lang, "already_done", number=f"{state.order_id:04d}")
+
+    notes = []
+    if p.diet_table:
+        if p.diet_table in (1, 4, 5):
+            p.spicy_ok = False
+            notes.append(t(lang, "diet_table", n=p.diet_table))
+        elif p.diet_table == 9:
+            state.upsell_declined = True   # допродажа — это напитки и гарниры, при столе №9 не предлагаем
+            notes.append(t(lang, "diet_table_9"))
+        else:
+            notes.append(t(lang, "diet"))
+    elif "diet" in p.intents:
+        return t(lang, "diet")
+    if "calories" in p.intents:
+        notes.append(t(lang, "calories"))
+        if not p.has_order_info and not p.diet_table:
+            return _join(*notes)
+
+    if p.dish_words and p.people is None and p.budget is None:
+        return _lookup(state, p, at)
+
+    if p.method and state.status == "new":
+        state.method = p.method
+    if p.time and not state.cart:
+        dt = _resolve_time(p.time, at)
+        if dt is not None and dt < at + timedelta(minutes=db.delivery_rules()["min_minutes"]):
+            notes.append(t(lang, "min60"))
+        elif dt is not None:
+            state.time = dt.isoformat()
+
+    had_cart = bool(state.cart)
+    changed = _apply(state, p)
+
+    if state.status in ("details", "confirm") and not changed:
+        return _join(*notes, _details_step(state, p, text, at, msg.user_id))
+    if state.status == "proposed" and not changed:
+        method = p.method or {1: DELIVERY, 2: PICKUP}.get(p.choice)
+        if method:
+            state.method = method
+            state.status = "details"
+            return _join(*notes, _details_step(state, p, text, at, msg.user_id, entering=True))
+        return _join(*notes, t(lang, "ask_method"))
+
+    question = None if had_cart else _ask(state, p, at, notes)
+    if question:
+        return question
+    return _propose(state, at, msg.user_id, notes, updated=had_cart)
 
 
 def handle(msg: IncomingMessage, at: datetime | None = None, ticket: int | None = None,
@@ -29,8 +675,14 @@ def handle(msg: IncomingMessage, at: datetime | None = None, ticket: int | None 
     with userqueue.turn(msg.user_id, ticket):
         state = DialogState.from_dict(storage.load_state(msg.user_id))
         state.turns += 1
-        reply = respond(state, msg, at or hours.now())
-        storage.save_state(msg.user_id, state.to_dict())
+        try:
+            reply = respond(state, msg, at or hours.now())
+            storage.save_state(msg.user_id, state.to_dict())
+        except Exception:
+            # Бот не молчит: ошибка в коде не обрывает разговор. Состояние не
+            # сохраняем, чтобы не записать наполовину изменённый заказ.
+            log.exception("Ошибка движка, этап %s", state.status)
+            reply = t(state.lang, "error")
         if deliver:
             deliver(reply)
         return reply

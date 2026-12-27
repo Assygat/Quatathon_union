@@ -51,6 +51,12 @@ def restaurant_names() -> tuple[str, ...]:
     return tuple(r[0] for r in _query("SELECT name FROM restaurants ORDER BY rowid"))
 
 
+@lru_cache(maxsize=1)
+def restaurant_cuisines() -> dict[str, str]:
+    """Ресторан → кухня, как её описали организаторы."""
+    return {r[0]: r[1] for r in _query("SELECT name, cuisine FROM restaurants ORDER BY rowid")}
+
+
 def get_item(item_id: str) -> dict | None:
     """Блюдо по id. None, если такого id нет."""
     rows = _query("SELECT id, restaurant, name, price_kzt, portion, category FROM menu WHERE id = ?", item_id)
