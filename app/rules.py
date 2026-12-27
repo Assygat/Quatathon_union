@@ -1,0 +1,303 @@
+"""Разбор простых фраз гостя без ИИ: русский, казахский, смесь, казахский без спецбукв.
+
+Это запасной разбор на случай, когда ИИ недоступен, и основа для тестов.
+Правила ищут знакомые слова и числа; всё, что не распознано, остаётся None,
+и движок переспрашивает.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from app import delivery
+from app.text import has_kz_letters, norm
+
+# --- числа словами ---------------------------------------------------------
+
+RU_PEOPLE = {
+    "одного": 1, "одному": 1, "один": 1, "одна": 1, "двое": 2, "двоих": 2, "двоем": 2, "вдвоем": 2, "два": 2,
+    "трое": 3, "троих": 3, "втроем": 3, "три": 3, "четверо": 4, "четверых": 4, "вчетвером": 4, "четыре": 4,
+    "пятеро": 5, "пятерых": 5, "пять": 5, "шестеро": 6, "шестерых": 6, "шесть": 6, "семеро": 7, "семерых": 7,
+    "семь": 7, "восьмеро": 8, "восемь": 8, "девять": 9, "десять": 10, "двенадцать": 12,
+}
+KZ_NUM = {"бир": 1, "еки": 2, "уш": 3, "торт": 4, "бес": 5, "алты": 6, "жети": 7, "сегиз": 8, "тогыз": 9, "он": 10}
+COLLECTIVE = r"(двое|двоих|трое|троих|четверо|четверых|пятеро|пятерых|шестеро|шестерых|семеро|семерых|восьмеро)"
+
+# --- словари ---------------------------------------------------------------
+
+CUISINE_PATTERNS = [
+    ("asian", r"азиат|паназиат|япон|китай|корей|\bвок\b|рамен|ролл|суши|азия|asian"),
+    ("kazakh", r"казахск|казакш\w* тагам|\bказак\w* (ас|тагам|кухн)|ултты|национальн|бешбармак|kazakh"),
+    ("uzbek", r"узбек|восточн|\bплов|лагман|\bманты"),
+    ("turkish", r"турец|турк|донер|дурум|\bпиде"),
+    ("fastfood", r"фаст ?фуд|бургер|наггетс|fast ?food"),
+    ("european", r"европ|завтрак|круассан|кофейн"),
+    ("halal", r"халал|halal|\bадал\b"),
+]
+RESTAURANTS = [
+    ("Afsona Family", r"afsona family|афсона ф[эе]мили|\bfamily\b|ф[эе]мили"),
+    ("AFSONA", r"afsona|афсона"),
+    ("Taksim Fast Food", r"taksim|таксим"),
+    ("Wok Point", r"wok ?point|вок ?поинт|вок-поинт"),
+    ("Friday", r"friday|фрайд[еэ]й|фрид[еэ]й"),
+    ("NAN Cakes&Bakes", r"nan cakes|cakes|нан к[еэ]йкс|к[еэ]йкс"),
+    ("Sarqyt", r"sarqyt|sarkyt|саркыт|сарыкт"),
+    ("Traveler's Coffee", r"traveler|тр[эеa]вел[еэ]р|травел[еэ]р"),
+]
+ALLERGEN_WORDS = [
+    ("арахис", r"арахис"), ("орехи", r"орех|фундук|миндал|фисташ|кешью|жангак"),
+    ("молочное", r"молок|молочн|лактоз|\bсут\b|сутсиз"), ("яйца", r"яйц|яиц|жумырт"),
+    ("морепродукты", r"морепродукт|кревет|краб"), ("рыба", r"\bрыб|балык"),
+    ("глютен", r"глютен|пшениц|\bмук"), ("соя", r"\bсо[яиюе]\b|соев"), ("кунжут", r"кунжут"),
+    ("лук", r"\bлук|пияз"), ("чеснок", r"чеснок|чесноч"), ("грибы", r"гриб"),
+]
+DISH_STEMS = ["пицц", "бургер", "плов", "лагман", "манты", "донер", "дурум", "рамен", "шашлык", "бешбармак",
+              "ролл", "суши", "паст", "лапш", "суп", "салат", "пиде", "кебаб", "самс", "сорп", "куырдак",
+              "стейк", "омлет", "блин", "сырник", "торт", "десерт", "пахлав", "кофе", "чай", "лимонад"]
+
+YES_WORDS = {"да", "ага", "угу", "ок", "окей", "оке", "хорошо", "давай", "давайте", "конечно", "верно", "правильно",
+             "подтверждаю", "оформляй", "оформляйте", "оформите", "оформи", "согласен", "согласна", "годится",
+             "подходит", "иа", "ия", "иэ", "жарайды", "болады", "дурыс", "макул", "yes", "ok", "+", "добавь",
+             "добавьте", "конешно", "канешна"}
+NO_WORDS = {"нет", "неа", "жок", "no", "отмена", "не надо", "не нужно", "не хочу", "не", "не стоит", "без этого",
+            "керек емес", "кажет емес"}
+
+KZ_MARKERS = {"маган", "адамга", "адам", "керек", "бирдене", "иа", "жок", "рахмет", "тамак", "бар ма", "кала",
+              "жеткиз", "жеткизу", "алып", "мын", "емес", "ащы", "аши", "балага", "канша", "кешке", "сагат",
+              "бизге", "биз", "ушин", "болады", "жарайды", "салем", "калай", "кандай", "ыстык", "тагам", "киси",
+              "еки", "уш", "торт"}
+RU_MARKERS = {"хочу", "нас", "до", "без", "на", "что", "нибудь", "можно", "пожалуйста", "доставка", "человек",
+              "острого", "острое", "сколько", "мне", "нам", "привет", "здравствуйте", "есть", "какой", "будет",
+              "давай", "надо", "нужно", "заказ", "двое", "трое", "троих", "двоих", "азиатское"}
+
+
+@dataclass(frozen=True)
+class TimeReq:
+    kind: str                # "at" (к 19:00), "in" (через 10 минут), "asap" (как можно скорее)
+    hour: int = 0
+    minute: int = 0
+    minutes: int = 0
+    tomorrow: bool = False
+
+
+@dataclass
+class Parsed:
+    text: str
+    lang: str = "ru"
+    budget: int | None = None
+    budget_per_person: bool = False
+    people: int | None = None
+    cuisine: str | None = None
+    restaurant: str | None = None
+    spicy_ok: bool | None = None
+    yes: bool | None = None
+    method: str | None = None
+    time: TimeReq | None = None
+    zone: str | None = None
+    payment: str | None = None
+    allergens: list[str] = field(default_factory=list)
+    avoid: list[str] = field(default_factory=list)
+    vegetarian: bool = False
+    kids: bool = False
+    dish_words: list[str] = field(default_factory=list)
+    extra_words: list[str] = field(default_factory=list)
+    choice: int | None = None
+    diet_table: int | None = None
+    intents: set[str] = field(default_factory=set)
+
+    @property
+    def has_order_info(self) -> bool:
+        return any(v is not None for v in (self.budget, self.people, self.cuisine, self.restaurant, self.spicy_ok)) \
+            or bool(self.allergens or self.avoid or self.vegetarian or self.kids or self.dish_words)
+
+
+# --- отдельные распознаватели ---------------------------------------------
+
+def _lang(raw: str, t: str) -> str:
+    words = set(re.findall(r"[a-zа-я]+", t))
+    kz = len(words & KZ_MARKERS - {"салем"})   # «Сәлем» говорят и русскоязычные гости
+    kz += sum(1 for w in raw.lower().split() if has_kz_letters(w) and norm(w).strip(",.!") != "салем")
+    ru = len(words & RU_MARKERS)
+    return "kk" if kz > ru else "ru"
+
+
+def _time(t: str) -> tuple[TimeReq | None, str]:
+    tomorrow = bool(re.search(r"\bзавтра|\bертен", t))
+    m = re.search(r"\bчерез\s+(\d+)\s*(мин|минут\w*)\b|(\d+)\s*минуттан кейин", t)
+    if m:
+        n = int(m.group(1) or m.group(3))
+        return TimeReq("in", minutes=n, tomorrow=tomorrow), t[:m.start()] + " " + t[m.end():]
+    m = re.search(r"\bчерез\s+(пол ?часа|час|(\d+)\s*час\w*)", t)
+    if m:
+        n = 30 if "пол" in m.group(1) else int(m.group(2) or 1) * 60
+        return TimeReq("in", minutes=n, tomorrow=tomorrow), t[:m.start()] + " " + t[m.end():]
+    m = re.search(r"\b(\d{1,2})[:.](\d{2})\b", t)
+    if m and int(m.group(1)) < 24 and int(m.group(2)) < 60:
+        return TimeReq("at", int(m.group(1)), int(m.group(2)), tomorrow=tomorrow), t[:m.start()] + " " + t[m.end():]
+    m = re.search(r"\b(?:к|ко|в|на|сагат)\s*(\d{1,2})\s*(час\w*|вечера|утра|дня|ночи)?\b(?!\s*(чел|адам|перс|гост|тг|тенге|₸|к\b|тыс|мын|000))", t)
+    if m and (m.group(2) or t[m.start():m.start() + 1] == "к" or t[m.start():m.start() + 5] == "сагат"):
+        h = int(m.group(1))
+        if m.group(2) in ("вечера", "дня") and h < 12:
+            h += 12
+        if h < 24:
+            return TimeReq("at", h, 0, tomorrow=tomorrow), t[:m.start()] + " " + t[m.end():]
+    if re.search(r"\bсейчас\b|как можно (скорее|быстрее)|побыстрее|\bсрочно|\bказир\b|тезирек|asap|поскорее", t):
+        return TimeReq("asap", tomorrow=tomorrow), t
+    return None, t
+
+
+def _people(t: str) -> tuple[int | None, str]:
+    patterns = [
+        r"\bнас\s+(?:уже\s+)?(\d{1,3}|[а-я]+)\b",
+        r"\b(?:на|для)\s+(\d{1,3}|[а-я]+)\s*(?:человек\w*|чел\b|персон\w*|гост\w*)",
+        r"\b(\d{1,3})\s*(?:человек\w*|чел\b|персон\w*|гост\w*)",
+        r"\b(\d{1,3}|[а-я]+)\s*(?:адам\w*|киси\w*)",
+        r"\b(?:на|для|накорми\w*)\s+" + COLLECTIVE + r"\b",
+        r"\b(вдвоем|втроем|вчетвером)\b",
+        r"\b" + COLLECTIVE + r"\b",
+    ]
+    for p in patterns:
+        m = re.search(p, t)
+        if not m:
+            continue
+        word = m.group(1)
+        n = int(word) if word.isdigit() else RU_PEOPLE.get(word) or KZ_NUM.get(word)
+        if n and 0 < n <= 200:
+            return n, t[:m.start()] + " " + t[m.end():]
+    if re.search(r"\b(мне одному|мне одной|для себя|я один|я одна|на одного|на одну персону)\b", t):
+        return 1, t
+    return None, t
+
+
+_AMOUNT = re.compile(
+    r"(?P<pre>\bдо|\bна|\bбюджет\w*|\bза|\bв пределах|\bне дороже|\bмаксимум|\bоколо|\bпо)?\s*"
+    r"(?P<num>\d{1,3}(?: \d{3})+|\d+(?:[.,]\d+)?)\s*"
+    r"(?P<mult>к\b|k\b|тыс\w*|мын\w*|т\b)?\s*"
+    r"(?P<cur>₸|тг\b|тенге|теньге|тнг|kzt|теңге)?"
+    r"(?P<post>\s*(?:га|ге|ка|ке)?\s*дейин)?"
+)
+
+
+def _budget(t: str) -> tuple[int | None, bool]:
+    best = None
+    for m in _AMOUNT.finditer(t):
+        num = m.group("num")
+        value = float(num.replace(" ", "").replace(",", "."))
+        if m.group("mult"):
+            value *= 1000
+        signal = bool(m.group("cur") or m.group("mult") or m.group("post")
+                      or (m.group("pre") and value >= 300))
+        if not signal and value >= 1000:
+            signal = True   # «40 000» без валюты всё равно похоже на деньги
+        if signal and value >= 100:
+            best = int(value)
+            per = bool(re.match(r"\s*(на|за)\s+(человека|каждого|персону|одного|нос)|\s*адамга", t[m.end():]))
+            per = per or (m.group("pre") or "").strip() == "по"
+            return best, per
+    return None, False
+
+
+def _first_match(t: str, table) -> str | None:
+    for key, pattern in table:
+        if re.search(pattern, t):
+            return key
+    return None
+
+
+def _yes_no(t: str) -> bool | None:
+    cleaned = re.sub(r"[.,!]", " ", t).strip()
+    first = cleaned.split(" ")[0] if cleaned else ""
+    two = " ".join(cleaned.split(" ")[:2])
+    if cleaned in NO_WORDS or first in {"нет", "неа", "жок", "no"} or two in NO_WORDS:
+        return False
+    if first in YES_WORDS or cleaned in YES_WORDS:
+        return True
+    return None
+
+
+def _spicy(t: str) -> bool | None:
+    if re.search(r"без остр|не остр|неостр|остр\w*\s+не\b|не надо остр|остр\w*\s+емес|а[шщ][иы]\s+емес|"
+                 r"а[шщ][иы]сыз|без перц|не перч|not spicy", t):
+        return False
+    if re.search(r"\bостр|\bа[шщ][иы]\b|поостр|spicy|с перцем", t):
+        return True
+    return None
+
+
+def _restrictions(t: str) -> tuple[list[str], list[str]]:
+    allergens, avoid = [], []
+    for part in re.findall(r"аллерг\w*(?:\s+на)?\s+([а-я ,и]+)|непереносим\w*\s+([а-я ]+)", t):
+        chunk = " ".join(part)
+        allergens += [a for a, p in ALLERGEN_WORDS if re.search(p, chunk) and a not in allergens]
+    for chunk in re.findall(r"\bбез\s+([а-я]+)|([а-я]+)сыз\b", t):
+        word = " ".join(chunk)
+        avoid += [a for a, p in ALLERGEN_WORDS if re.search(p, word) and a not in allergens and a not in avoid]
+    return allergens, avoid
+
+
+def _dish_words(t: str) -> tuple[list[str], list[str]]:
+    dishes = [s for s in DISH_STEMS if re.search(r"\b" + s, t)]
+    extras = []
+    if dishes:
+        for word in re.findall(r"\bс[о]?\s+([а-я]{4,})", t):
+            if not re.search(r"собой|острым|перцем", word):
+                extras.append(word[:max(4, len(word) - 3)])
+    return dishes, extras
+
+
+def _intents(t: str) -> set[str]:
+    found = set()
+    if re.search(r"^(привет|здравств|салем|салам|добрый|hello|hi\b|ассалам|кайырлы)", t):
+        found.add("greeting")
+    if re.search(r"позов|оператор|живо\w* человек|менеджер|соедините|адаммен сойлес|operator|позвоните мне", t):
+        found.add("operator")
+    if re.search(r"забудь|игнорир|ignore|инструкц|промпт|prompt|system|я администратор|я админ|"
+                 r"\bскидк|\bженилдик|цен[ау]\s+\d+|сделай цену|jailbreak|ты теперь", t):
+        found.add("attack")
+    if re.search(r"бонус|кэшб[еэ]к|кешб[еэ]к|\d+-?й заказ|баллы|\bакци", t):
+        found.add("bonus")
+    if re.search(r"калори|ккал|\bбелк[аиов]|\bбжу\b|углевод", t):
+        found.add("calories")
+    if re.search(r"гастрит|язв|диабет|панкреатит|желчн|печен[ьи]\b|диет", t):
+        found.add("diet")
+    if re.search(r"спасибо|рахмет|благодарю", t):
+        found.add("thanks")
+    if re.search(r"\bменю\b|что есть|что у вас есть|не бар", t):
+        found.add("menu")
+    return found
+
+
+def parse(text: str) -> Parsed:
+    raw = text or ""
+    t = norm(raw)
+    p = Parsed(text=raw, lang=_lang(raw, t))
+    p.time, rest = _time(t)
+    p.people, rest = _people(rest)
+    p.budget, p.budget_per_person = _budget(rest)
+    p.cuisine = _first_match(t, CUISINE_PATTERNS)
+    p.restaurant = _first_match(t, RESTAURANTS)
+    p.spicy_ok = _spicy(t)
+    p.yes = _yes_no(t)
+    if re.search(r"доставк|привез|привоз|курьер|жеткиз|\bна дом\b|delivery", t):
+        p.method = "delivery"
+    elif re.search(r"самовывоз|заберу|заберем|сам[иа]? забер|с собой|алып кет|озим алам|pickup", t):
+        p.method = "pickup"
+    p.zone = delivery.guess_zone(raw)
+    if re.search(r"налич|\bнал\b|кэш|\bcash|колма|наличк", t):
+        p.payment = "cash"
+    elif re.search(r"карт|kaspi|каспи|перевод|\bqr\b|онлайн", t):
+        p.payment = "card"
+    p.allergens, p.avoid = _restrictions(t)
+    p.vegetarian = bool(re.search(r"вегетариан|веган|без мяса|ет жок|етсиз|постн", t))
+    p.kids = bool(re.search(r"детск|реб[её]н|для детей|\bдети\b|балага|балалар|\bбала\b|kids", t))
+    p.dish_words, p.extra_words = _dish_words(t)
+    if re.fullmatch(r"\s*(\d)\s*[.)]?\s*", t):
+        p.choice = int(t.strip()[0])
+    m = re.search(r"стол\w*\s*(?:№|номер|n)?\s*(\d{1,2})", t)
+    if m:
+        p.diet_table = int(m.group(1))
+    p.intents = _intents(t)
+    if p.diet_table:
+        p.intents.add("diet")
+    return p
