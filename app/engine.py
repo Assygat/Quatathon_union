@@ -1401,6 +1401,15 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     return reply
 
 
+def typed_button(buttons, text: str) -> str:
+    """Надпись кнопки, набранная руками («все верно», «бари дурыс»), работает как сама кнопка."""
+    typed = norm(text).strip(" .!")
+    for label, sent in buttons or ():
+        if norm(label).strip(" .!") == typed:
+            return sent
+    return text
+
+
 def _voice(state: DialogState, media, user_id: str) -> tuple[str, str]:
     """Голосовое → (готовый ответ, текст для разбора). Длинное сначала повторяем и спрашиваем «Верно?»."""
     if state.status in ("details", "confirm"):
@@ -1436,6 +1445,7 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         got = orders.parse_rating(text)          # «5, всё вкусно» после «Выполнен»: оценка видна в панели
         if got and orders.rate(state.order_id, *got):
             return t(state.lang, "rated")
+    text = typed_button(state.buttons, text)     # «всё верно» набрали руками: это кнопка «Всё верно» («да»)
     seat = table_chat.handle(state, text, msg.user_id)   # «стол HK47M2»: друг выбирает блюда общего стола в чате
     if seat is not None:
         return seat
@@ -1554,7 +1564,8 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     kind = next((k for k in REBUILD if k in p.intents), None)
     if kind and state.table_groups:
         return t(state.lang, "table_locked")
-    if kind and state.cart and state.status in ("proposed", "details") \
+    allergy_open = bool(state.choosing and state.choosing.get("kind") == "allergy")   # «Заменить похожим» — про аллерген
+    if kind and state.cart and state.status in ("proposed", "details") and not allergy_open \
             and not (p.people or p.budget or p.items or p.cuisine or p.restaurant):
         return _rebuild(state, kind, text, at, msg.user_id)
 
@@ -2154,6 +2165,7 @@ def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: lis
             state.last_reply = sig
             options, number_ok = _options(state)
         state.options = [text_ for _, text_ in options] if number_ok else []
+        state.buttons = [[label, text_] for label, text_ in options]
         if state.status == "forgotten":
             storage.delete_state(msg.user_id)     # «забудь меня»: даже пустой диалог не храним
             options, number_ok = [], False

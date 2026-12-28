@@ -23,6 +23,7 @@ CASE = "Сәлем! Хочу что-нибудь азиатское, нас дв
 @pytest.fixture(autouse=True)
 def runtime_db(monkeypatch, tmp_path):
     monkeypatch.setattr(storage, "DB", tmp_path / "runtime.db")
+    monkeypatch.setattr(hours, "now", lambda: AT)     # веб-чат берёт текущее время: вечером Wok Point уже не успевает
 
 
 class Guest:

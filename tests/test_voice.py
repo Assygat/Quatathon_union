@@ -229,6 +229,7 @@ def test_sticker_still_asks_for_text():
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(web.per_session, "allow", lambda *a, **k: True)
+    monkeypatch.setattr(hours, "now", lambda: AT)       # веб-чат берёт текущее время: тест не зависит от часов
     web.per_voice.clear()
     with TestClient(app) as c:
         yield c

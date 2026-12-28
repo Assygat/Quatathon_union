@@ -471,6 +471,24 @@ def remove(code: str, member_secret: str, item_id: int, owner_key: str | None = 
         con.execute("DELETE FROM table_items WHERE id = ?", (item_id,))
 
 
+def set_restrictions(code: str, member_secret: str, text: str) -> dict:
+    """Ограничения, названные позже («аллергия на рыбу» вторым сообщением): добавляем к прежним."""
+    new = parse_restrictions(text)
+    with _db(write=True) as con:
+        _table(con, code)
+        me = _member(con, code, member_secret)
+        if me is None:
+            raise TableError("member", "Сначала напишите имя: так видно, чьё блюдо.", 403)
+        r = json.loads(me["restrictions"])
+        for key in ("allergens", "avoid"):
+            r[key] = list(dict.fromkeys(list(r.get(key, [])) + list(new.get(key, []))))
+        for key in ("vegetarian", "no_spicy", "soft"):
+            r[key] = bool(r.get(key) or new.get(key))
+        r["diet_table"] = new.get("diet_table") or r.get("diet_table")
+        con.execute("UPDATE table_members SET restrictions = ? WHERE id = ?", (json.dumps(r, ensure_ascii=False), me["id"]))
+    return r
+
+
 def leave(code: str, member_secret: str) -> None:
     """«Выйти» в чате: гость уходит из-за стола, его блюда и имя удаляются. После закрытия — нельзя."""
     with _db(write=True) as con:

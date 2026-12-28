@@ -96,7 +96,11 @@ def test_friend_joins_by_code_and_orders_in_chat():
     r = a(f"стол {short}")
     assert r.startswith("Вы за общим столом, ресторан Wok Point. Общий бюджет: 30 000 ₸.")
     r = a("Аня")
-    assert r.startswith("Записал: Аня.") and "1 - " in r
+    assert r == "Записал: Аня.\nЕсть аллергия или другие ограничения? Напишите, например: «аллергия на рыбу», " \
+                "«стол 5», «без острого». Если нет — «Нет»."
+    assert labels(a) == ["Нет"]
+    r = a("нет")
+    assert r.startswith("Можно взять из меню Wok Point:") and "1 - " in r
     r = a("сомян 2 шт")
     assert "Добавил: Сомян ×2, 6 380 ₸." in r and "осталось 23 620 ₸" in r
     assert [(x["name"], x["qty"]) for x in mine(code, "Аня")["items"]] == [("Сомян", 2)]   # та же корзина, что на /table
@@ -121,7 +125,8 @@ def test_choice_by_number_and_by_word():
     a(f"стол {short}")
     a("Бек")
     r = a("рамен")
-    assert r.startswith("Какое именно?") and "2 - " in r
+    assert r.startswith("Точно «рамен» в меню Wok Point нет, ничего не добавил. Похожие:") and "2 - " in r
+    assert mine(code, "Бек")["items"] == []                     # точного блюда нет: ничего не добавили
     first = re.search(r"1 - (.+) - ", r).group(1)
     r = a("1")
     assert f"Добавил: {first} ×1" in r
@@ -219,8 +224,10 @@ def test_kazakh_table_chat():
     b = Guest("kz")
     r = b(f"үстел {short}")
     assert r.startswith("Сіз ортақ үстелдесіз, мейрамхана Wok Point.")
-    assert b("Бек").startswith("Жаздым: Бек.")
-    assert labels(b) == ["Маған таңдап бер", "Дайын", "Шығу"]
+    assert b("Бек").startswith("Жаздым: Бек.\nАллергияңыз немесе басқа шектеуіңіз бар ма?")
+    assert labels(b) == ["Жоқ"]
+    assert b("жоқ").startswith("Wok Point мәзірінен алуға болады:")
+    assert labels(b) == ["Маған таңдап бер", "Кім не таңдады", "Дайын"]
     assert b("шығу") == "Сіз үстелден шықтыңыз, тағамдарыңыз алынып тасталды."
 
 

@@ -13,7 +13,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app import engine, storage, userqueue  # noqa: E402
+from datetime import datetime  # noqa: E402
+
+from app import engine, hours, storage, userqueue  # noqa: E402
 from app.channels import meta  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -47,6 +49,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.setenv("PHONE_HASH_SALT", "salt")
     monkeypatch.setattr(storage, "DB", tmp_path / "runtime.db")
     monkeypatch.setattr(userqueue, "_lines", {})      # очередь гостя своя в каждом тесте
+    monkeypatch.setattr(hours, "now", lambda: datetime(2026, 12, 28, 13, 0, tzinfo=hours.TZ))   # не зависеть от часов
     f = FakeMeta()
     monkeypatch.setattr(meta, "channel", meta.MetaChannel(transport=httpx.MockTransport(f.handler)))
     return f

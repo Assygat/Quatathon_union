@@ -4,8 +4,10 @@
 что на странице /table: блюда пишем через table.add / table.remove / table.pick_for, поэтому
 проверки одни и те же (ресторан стола, бюджет в одной транзакции, аллергия только с явного «да»).
 
-Шаги: код → имя и ограничения («Аня, аллергия на орехи») → блюда. Команды: название блюда
-(можно с количеством), цифра из списка, «убрать», «подбери мне», «готово», «выйти».
+Шаги: код → имя → «Есть аллергия?» (кнопка «Нет») → блюда. Команды: название блюда
+(можно с количеством), цифра из списка, «убрать», «подбери мне», «кто что выбрал», «готово», «выйти».
+Блюдо добавляем только при точном совпадении названия с меню стола. «Жареный рис с курицей»
+в AFSONA — не «Рис»: показываем похожие кнопками и ничего не добавляем.
 Чужие ограничения не показываем: гость видит только свои блюда, сумму и остаток бюджета.
 Неверных кодов не больше 5 за 10 минут (table.wrong_blocked).
 """
@@ -17,7 +19,7 @@ import re
 from app import menu, menu_cart, rules, table
 from app.state import DialogState
 from app.templates import items_text, money, t
-from app.text import norm
+from app.text import has_kz_letters, norm
 
 LEAVE = re.compile(r"^(?:выйти|выйду|выхожу|уйти|ухожу|выход|шыгу|шыгамын|шыгып)\b")
 DONE = re.compile(r"^(?:готово|готов[аы]?|всё|все|выбрал\w*|дайын|болды|битти|таңдадым|тандадым)\b")
@@ -28,6 +30,12 @@ NO = re.compile(r"^\s*(?:нет|неа|не надо|не нужно|не хоч
 YES = re.compile(r"^\s*(?:да|ага|иа|ия|yes)\b|\bдобав|\bкосу\b|\bкосыныз\b")
 NOT_CONSENT = re.compile(r"подход|верно|устраива|дурыс|унайды|\bнорм")
 NAME_PREFIX = re.compile(r"^(?:меня зовут|зовут|я|это|менин атым|атым|мен)\s+", re.I)
+NO_ALLERGY = re.compile(r"^(?:нет|неа|нету|не|ничего|жок|жогы|no|без аллерг\w*|аллерги\w* нет|аллергия жок)\b")
+WHO = re.compile(r"кто что|кто како\w|что выбрал\w* все|общ\w* (?:заказ|корзин)|состав стола|кім не|ким не")
+SEP = re.compile(r"[,;\n]|\s(?:и|жане|плюс|\+|ещ[её]|тагы)\s")
+FILLER = re.compile(r"^(?:хочу|хотим|мне|нам|давай\w*|дай\w*|добав\w*|возьм\w*|бери|закаж\w*|нужн\w*|надо|ещ[её]|тоже|"
+                    r"один|одн[ауо]|два|две|три|четыре|пять|шт\w*|штук\w*|порци\w*|пожалуйста|плиз|please|керек|бер\w*|"
+                    r"косу|косыныз|маган|бизге|тагы|дана|для|меня|себе|это|вот|тогда|можно|пусть)$")
 LIST = 5
 
 
@@ -42,11 +50,12 @@ def _buttons(lang: str, *keys: str) -> list[list[str]]:
 
 def handle(state: DialogState, text: str, user_id: str) -> str | None:
     """Ответ участнику стола или None, если сообщение не про стол."""
-    words = re.findall(r"\w+", text)
-    if len(words) >= 2:
-        state.lang = rules.parse(text).lang or state.lang
-    lang = state.lang
     code = table.short_in(text)
+    if code:
+        state.lang = "kk" if has_kz_letters(text) or re.search(r"\bустел", norm(text)) else "ru"   # «стол» / «үстел»
+    elif has_kz_letters(text):
+        state.lang = "kk"            # названия блюд русские: язык гостя меняем только по казахским буквам
+    lang = state.lang
     if code:
         return _enter(state, code, user_id, lang)
     seat = state.seat
@@ -72,6 +81,14 @@ def handle(state: DialogState, text: str, user_id: str) -> str | None:
     intents = rules.parse(text).intents
     if {"operator", "attack", "profile_forget", "profile_show", "bonus"} & intents:
         return None                                  # «позовите человека», «скидку 90%» — как обычно
+    if seat["step"] == "allergy":
+        seat["step"] = "pick"
+        if NO_ALLERGY.search(n):
+            return _start(state, seat, lang, [])
+        if _restricted(table.parse_restrictions(text)):
+            return _restrictions(state, seat, text, lang, start=True)
+    if _restricted(table.parse_restrictions(text)) and not menu_cart.find_in(seat["restaurant"], n):
+        return _restrictions(state, seat, text, lang)  # «аллергия на рыбу» в любой момент
     return _pick_step(state, seat, n, info, lang)
 
 
@@ -114,19 +131,69 @@ def _name(state: DialogState, seat: dict, text: str, lang: str) -> str:
     except table.TableError as e:
         state.seat = None
         return t(lang, "tc_full") if e.code == "full" else t(lang, "tc_closed")
-    seat["secret"], seat["step"] = joined["member"], "pick"
+    seat["secret"] = joined["member"]
     r = table.parse_restrictions(text)
-    noted = ""
-    if _restricted(r):
-        noted = t(lang, "noted", items=items_text(lang, r.get("allergens", []) + r.get("avoid", []))
-                  if r.get("allergens") or r.get("avoid") else table.describe(r, lang))
+    if _restricted(r):                               # «Аня, аллергия на орехи» — уже всё сказано
+        seat["step"] = "pick"
+        return _start(state, seat, lang, [t(lang, "tc_joined", who=joined["name"]), _noted(r, lang)])
+    seat["step"] = "allergy"                         # отдельный вопрос: «аллергия на рыбу» вторым сообщением
+    state.once_options = [[t(lang, "btn_tc_no"), t(lang, "btn_tc_no").lower()]]
+    return "\n".join((t(lang, "tc_joined", who=joined["name"]), t(lang, "tc_ask_allergy")))
+
+
+def _noted(r: dict, lang: str) -> str:
+    if r.get("allergens") or r.get("avoid"):
+        return t(lang, "noted", items=items_text(lang, r.get("allergens", []) + r.get("avoid", [])))
+    return t(lang, "noted", items=table.describe(r, lang))
+
+
+def _start(state: DialogState, seat: dict, lang: str, head: list[str]) -> str:
+    """Список подходящих блюд (до 5) и подсказка, что можно писать."""
     fit = [x for x in table.menu_for(seat["code"], seat["secret"]) if x["fits"]][:LIST]
     seat["choices"] = [x["id"] for x in fit]
     lines = [f"{i} - {x['name']} - {money(x['price'])}" for i, x in enumerate(fit, 1)]
-    state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_done", "btn_tc_leave")
-    return "\n".join(x for x in (t(lang, "tc_joined", who=joined["name"]), noted,
-                                 t(lang, "tc_list", restaurant=seat["restaurant"]) if lines else "",
-                                 "\n".join(lines), t(lang, "tc_how")) if x)
+    state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_who", "btn_tc_done")
+    return "\n".join(x for x in head + [t(lang, "tc_list", restaurant=seat["restaurant"]) if lines else "",
+                                       "\n".join(lines), t(lang, "tc_how")] if x)
+
+
+def _restrictions(state: DialogState, seat: dict, text: str, lang: str, start: bool = False) -> str:
+    """Ограничения после имени или посреди выбора. Уже выбранные блюда проверяем заново:
+    про блюдо с новым аллергеном спрашиваем так же, как при выборе."""
+    r = table.set_restrictions(seat["code"], seat["secret"], text)
+    noted = _noted(table.parse_restrictions(text), lang)
+    v = table.view(seat["code"], seat["secret"])
+    me = next((m for m in v["members"] if m["mine"]), None)
+    for item in (me["items"] if me else []):
+        d = menu.get(item["dish_id"])
+        if d and menu.allergen_hits(d, r.get("allergens", ())):
+            alt = table.similar_for(d, table.filters_of(r), set())
+            seat.update(pending=d.id, qty=item["qty"], similar=alt.id if alt else None, existing=item["item_id"])
+            state.once_options = _allergy_buttons(lang)
+            return "\n".join((noted, table.allergy_question(d, r.get("allergens", ()), lang)))
+    if start:
+        return _start(state, seat, lang, [noted])
+    state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_who", "btn_tc_done")
+    return "\n".join(x for x in (noted, _mine(seat, lang)) if x)
+
+
+def _allergy_buttons(lang: str) -> list[list[str]]:
+    return [[label, label.lower()] for label in (
+        t(lang, "btn_allergy_without"), t(lang, "btn_allergy_similar"), t(lang, "btn_allergy_yes"))]
+
+
+def _who(seat: dict, lang: str) -> str:
+    """«Кто что выбрал»: имена, блюда и суммы. Ограничения других гостей не показываем."""
+    v = table.view(seat["code"], seat["secret"])
+    lines = []
+    for m in v["members"]:
+        if m["items"]:
+            dishes = ", ".join(f"{x['name']} ×{x['qty']}" for x in m["items"])
+            lines.append(f"{m['name']}: {dishes} ({money(m['sum'])})")
+        else:
+            lines.append(t(lang, "tc_who_empty", who=m["name"]))
+    left = t(lang, "table_left", left=money(v["left"])) if v["left"] is not None else ""
+    return "\n".join([t(lang, "tc_who_head")] + lines + [t(lang, "tc_who_total", total=money(v["total"]), left=left)])
 
 
 def _mine(seat: dict, lang: str) -> str:
@@ -148,10 +215,9 @@ def _add(state: DialogState, seat: dict, dish_id: str, qty: int, lang: str, ok: 
         table.add(seat["code"], seat["secret"], dish_id, qty, allergy_ok=ok, lang=lang)
     except table.TableError as e:
         if e.code == "allergy":
-            seat["pending"], seat["qty"] = dish_id, qty
+            seat["pending"], seat["qty"], seat["existing"] = dish_id, qty, None
             seat["similar"] = (e.extra.get("similar") or {}).get("id")
-            state.once_options = [[label, label.lower()] for label in (
-                t(lang, "btn_allergy_without"), t(lang, "btn_allergy_similar"), t(lang, "btn_allergy_yes"))]
+            state.once_options = _allergy_buttons(lang)
             return e.message
         if e.code == "budget":
             v = table.view(seat["code"], seat["secret"])
@@ -163,7 +229,7 @@ def _add(state: DialogState, seat: dict, dish_id: str, qty: int, lang: str, ok: 
     seat["choices"], seat["pending"] = [], None
     if done is not None:
         done.append(True)
-    state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_remove", "btn_tc_done")
+    state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_who", "btn_tc_done")
     note = t(lang, "tc_allergy_ok", name=d.name) if ok else ""
     return "\n".join(x for x in (t(lang, "tc_added", name=d.name, qty=qty, sum=money(d.price * qty)), note,
                                  _mine(seat, lang) if mine else "") if x)
@@ -171,6 +237,7 @@ def _add(state: DialogState, seat: dict, dish_id: str, qty: int, lang: str, ok: 
 
 def _allergy_answer(state: DialogState, seat: dict, n: str, lang: str) -> str | None:
     pending = menu.get(seat["pending"])
+    existing = seat.get("existing")              # блюдо уже было выбрано, аллергию назвали после
     if pending is None:
         seat["pending"] = None
         return None
@@ -179,16 +246,26 @@ def _allergy_answer(state: DialogState, seat: dict, n: str, lang: str) -> str | 
         if alt is None:
             seat["pending"] = None
             return t(lang, "allergy_no_similar", restaurant=seat["restaurant"], name=pending.name)
+        if existing:
+            table.remove(seat["code"], seat["secret"], existing)
         return "\n".join((t(lang, "allergy_replaced", old=pending.name, new=alt.name),
                           _add(state, seat, alt.id, seat.get("qty") or 1, lang)))
     if NO.search(n):
         seat["pending"] = None
+        if existing:
+            table.remove(seat["code"], seat["secret"], existing)
+            seat["existing"] = None
+            state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_who", "btn_tc_done")
+            return "\n".join((t(lang, "tc_removed", name=pending.name), _mine(seat, lang)))
         return t(lang, "allergy_skipped", name=pending.name)
     if YES.search(n) and not NOT_CONSENT.search(n):
+        if existing:
+            seat["pending"] = seat["existing"] = None
+            state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_who", "btn_tc_done")
+            return "\n".join((t(lang, "tc_allergy_ok", name=pending.name), _mine(seat, lang)))
         return _add(state, seat, pending.id, seat.get("qty") or 1, lang, ok=True)
     if NOT_CONSENT.search(n) or YES.search(n):
-        state.once_options = [[label, label.lower()] for label in (
-            t(lang, "btn_allergy_without"), t(lang, "btn_allergy_similar"), t(lang, "btn_allergy_yes"))]
+        state.once_options = _allergy_buttons(lang)
         return t(lang, "allergy_need_yes")
     seat["pending"] = None                               # гость написал другое: блюдо не добавляем
     return None
@@ -202,6 +279,9 @@ def _pick_step(state: DialogState, seat: dict, n: str, info: dict, lang: str) ->
     if DONE.search(n):
         seat["step"], seat["choices"] = "done", []
         return "\n".join((_mine(seat, lang), t(lang, "tc_done", code=seat["short"])))
+    if WHO.search(n):
+        state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_done", "btn_tc_leave")
+        return _who(seat, lang)
     if PICK.search(n):
         try:
             got = table.pick_for(seat["code"], seat["secret"])
@@ -215,16 +295,58 @@ def _pick_step(state: DialogState, seat: dict, n: str, info: dict, lang: str) ->
         k = int(n)
         if 1 <= k <= len(seat["choices"]):
             return _add(state, seat, seat["choices"][k - 1], 1, lang)
-    found = menu_cart.find_in(seat["restaurant"], n)
-    if found:
-        return _add_found(state, seat, found, lang)
-    similar = _search(seat["restaurant"], n)
-    if len(similar) == 1:
-        return _add(state, seat, similar[0].id, 1, lang)
-    if similar:
-        return _choose(state, seat, similar, lang)
-    state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_done", "btn_tc_leave")
+    exact, unsure = _match(seat["restaurant"], n)
+    if exact and not unsure:
+        return _add_found(state, seat, exact, lang)
+    similar = _search(seat["restaurant"], unsure[0]) if unsure else []
+    if exact or similar:
+        # точного блюда нет: похожие кнопками, ничего не добавляем (точные из того же сообщения — добавляем)
+        head = _add_found(state, seat, exact, lang) if exact else ""
+        if seat.get("pending"):
+            return head
+        if not similar:
+            return "\n".join(x for x in (head, t(lang, "tc_not_found_named", what=unsure[0],
+                                                   restaurant=seat["restaurant"])) if x)
+        return "\n".join(x for x in (head, t(lang, "tc_no_exact", what=unsure[0], restaurant=seat["restaurant"]),
+                                     _choose(state, seat, similar, lang, header=False)) if x)
+    state.once_options = _buttons(lang, "btn_tc_pick", "btn_tc_who", "btn_tc_done")
+    if unsure:
+        return t(lang, "tc_not_found_named", what=unsure[0], restaurant=seat["restaurant"])
     return t(lang, "tc_help", restaurant=seat["restaurant"])
+
+
+def _match(restaurant: str, n: str) -> tuple[list, list[str]]:
+    """Точные названия из меню стола и куски текста, где точного названия нет.
+    Сначала находим полные названия (в них бывает « и »: «Пицца и наггетсы»), потом режем остальное
+    по запятым и «и». Кусок считается точным, если кроме названия в нём только «2 шт», «ещё», «хочу»."""
+    spans: list[tuple[int, int, tuple]] = []
+    for name, ids in menu_cart._variants(restaurant):
+        for m in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", n):
+            if not any(m.start() < b and a < m.end() for a, b, _ in spans):
+                spans.append((m.start(), m.end(), ids))
+    cuts = [0]
+    for m in SEP.finditer(n):
+        if not any(a < m.start() < b for a, b, _ in spans):
+            cuts += [m.start(), m.end()]
+    cuts.append(len(n))
+    exact, unsure = [], []
+    for s, e in zip(cuts[::2], cuts[1::2]):
+        inner = sorted(x for x in spans if s <= x[0] and x[1] <= e)
+        rest, last = [], s
+        for a, b, _ in inner:
+            rest.append(n[last:a])
+            last = b
+        rest.append(n[last:e])
+        words = [w for w in re.findall(r"[^\W\d_]+", " ".join(rest)) if len(w) >= 3 and not FILLER.match(w)]
+        if inner and not words:
+            for a, b, ids in inner:
+                after = menu_cart.AFTER_QTY.match(n, b)
+                before = menu_cart.BEFORE_QTY.search(n[max(s, a - 12):a])
+                qty = int(next(g for g in after.groups() if g)) if after else int(before.group(1)) if before else 1
+                exact.append((ids, min(max(qty, 1), menu_cart.MAX_QTY)))
+        elif words or inner:
+            unsure.append(re.sub(r"\s+", " ", n[s:e]).strip())
+    return exact, unsure
 
 
 def _add_found(state: DialogState, seat: dict, found: list, lang: str) -> str:
@@ -250,34 +372,41 @@ def _add_found(state: DialogState, seat: dict, found: list, lang: str) -> str:
     if skipped:
         parts.append(t(lang, "tc_skipped", items=", ".join(f"«{x}»" for x in skipped)))
     if question:
-        state.once_options = [[label, label.lower()] for label in (
-            t(lang, "btn_allergy_without"), t(lang, "btn_allergy_similar"), t(lang, "btn_allergy_yes"))]
+        state.once_options = _allergy_buttons(lang)
         if choose:
             parts.append(t(lang, "tc_later", name=choose[0].name))
         parts.append(question)
     elif choose:
         parts.append(_choose(state, seat, choose, lang))
-        state.once_options = []
     return "\n".join(parts)
 
 
 def _search(restaurant: str, n: str) -> list[menu.Dish]:
-    """«рамен» → блюда этого ресторана, где в названии есть это слово (по началу слова)."""
-    stems = [w[:5] for w in re.findall(r"[^\W\d_]{4,}", n)]
+    """«жареный рис с курицей» → блюда этого ресторана, где в названии больше всего этих слов (по началу слова)."""
+    stems = [w[:5] for w in re.findall(r"[^\W\d_]{3,}", n) if not FILLER.match(w)]
     if not stems:
         return []
-    dishes = [d for d in menu.all_dishes() if d.restaurant == restaurant and d.course != "соус"]
-    hits = [d for d in dishes if all(any(x.startswith(s) for x in re.findall(r"\w+", norm(d.name))) for s in stems)]
-    if not hits:
-        hits = [d for d in dishes if any(any(x.startswith(s) for x in re.findall(r"\w+", norm(d.name))) for s in stems)]
-    return sorted(hits, key=lambda d: (d.price, d.id))[:LIST]
+    scored = []
+    for d in menu.all_dishes():
+        if d.restaurant != restaurant or d.course == "соус":
+            continue
+        words = re.findall(r"\w+", norm(d.name))
+        score = sum(any(x.startswith(s) for x in words) for s in stems)
+        if score:
+            scored.append((-score, d.price, d.id, d))
+    if not scored:
+        return []
+    best = min(scored)[0]
+    return [d for sc, _, _, d in sorted(scored) if sc == best][:LIST]
 
 
-def _choose(state: DialogState, seat: dict, dishes: list, lang: str) -> str:
+def _choose(state: DialogState, seat: dict, dishes: list, lang: str, header: bool = True) -> str:
+    """Варианты кнопками (и номерами для WhatsApp): надпись — блюдо и цена, кнопка отправляет номер."""
     dishes = [d for d in dishes if d][:LIST]
     seat["choices"] = [d.id for d in dishes]
+    state.once_options = [[f"{d.name} · {money(d.price)}", str(i)] for i, d in enumerate(dishes, 1)]
     lines = [f"{i} - {d.name} - {money(d.price)}" for i, d in enumerate(dishes, 1)]
-    return "\n".join([t(lang, "tc_choose")] + lines)
+    return "\n".join(([t(lang, "tc_choose")] if header else []) + lines)
 
 
 def _remove(state: DialogState, seat: dict, n: str, lang: str) -> str:

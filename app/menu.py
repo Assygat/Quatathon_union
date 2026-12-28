@@ -117,7 +117,7 @@ def has_kids_menu(restaurant: str) -> bool:
 def blocked_by(dish: Dish, allergens=(), avoid=()) -> list[str]:
     """Почему блюдо нельзя: аллерген назван в описании или обычно есть в соусе,
     нежелательный продукт («без лука») назван в описании."""
-    reasons = [a for a in allergens if a in dish.mentions or a in dish.likely_hidden
+    reasons = [a for a in allergens if a in dish.mentions or _hidden(dish, a)
                or (a in ("рыба", "морепродукты") and a in dish.proteins)]
     reasons += [a for a in avoid if a in dish.mentions]
     return reasons
@@ -150,9 +150,15 @@ def allergen_hits(dish: Dish, allergens) -> list[tuple[str, str, str]]:
         if a in dish.mentions or (a in ("рыба", "морепродукты") and a in dish.proteins):
             what = next((word for rx, word in NAMED_AS.get(a, ()) if re.search(rx, text)), a)
             out.append((a, "named", what))
-        elif a in dish.likely_hidden:
+        elif _hidden(dish, a):
             out.append((a, "maybe", a))
     return out
+
+
+def _hidden(dish: Dish, a: str) -> bool:
+    """Может содержать: обычно бывает в соусе (likely_hidden). Крабовый крем и крабовые палочки делают
+    из рыбы (сурими), поэтому при аллергии на рыбу они тоже «может содержать»."""
+    return a in dish.likely_hidden or (a == "рыба" and bool(re.search(r"краб", f"{dish.name} {dish.description}".lower())))
 
 
 def is_vegetarian_candidate(dish: Dish) -> bool:
