@@ -341,12 +341,53 @@ def _choose_restaurant(state: DialogState, r: str) -> None:
         state.cuisine = None
 
 
-def _answer_choice(state: DialogState, text: str, p: Parsed) -> bool:
+def _unknown(d: Dish) -> bool:
+    """Состав неизвестен: описания нет или оно неточное (ask_operator)."""
+    return d.ask_operator or not (d.description or "").strip()
+
+
+def _skipped(state: DialogState, ids: list[str]) -> str:
+    dishes = [menu.get(i) for i in ids if menu.get(i)]
+    if len(dishes) == 1:
+        return t(state.lang, "allergy_skipped", name=dishes[0].name)
+    return t(state.lang, "allergy_skipped_many")
+
+
+def _allergy_answer(state: DialogState, ch: dict, said: str, p: Parsed, notes: list[str]) -> bool:
+    """Ответ на «Всё равно добавить?»: да или номер — добавляем с пометкой, нет — не добавляем."""
+    ids, idx = [i for i in ch["ids"] if menu.get(i)], ch.get("idx", -1)
+    item = state.want[idx] if 0 <= idx < len(state.want) else None
+    picked = next((i for i in ids if said in (norm(_label(menu.get(i))), norm(menu.get(i).name))), None)
+    if picked is None and p.choice and 1 <= p.choice <= len(ids):
+        picked = ids[p.choice - 1]
+    if picked is None and p.yes is True and len(ids) == 1:
+        picked = ids[0]
+    if picked is None and p.yes is True:
+        notes.append(t(state.lang, "allergy_which"))   # «да» на список: какое именно — спросим ещё раз
+        state.choosing = None
+        return True
+    if picked is not None:
+        if item is not None:
+            item["id"], item["allergy_ok"] = picked, True
+        state.choosing = None
+        return True
+    if p.yes is False or (p.choice and p.choice == len(ids) + 1):
+        state.choosing = None
+        if item is not None:
+            state.want.remove(item)
+            notes.append(_skipped(state, ids))
+        return True
+    return False
+
+
+def _answer_choice(state: DialogState, text: str, p: Parsed, notes: list[str] | None = None) -> bool:
     """Гость ответил на вопрос с вариантами: номер, кнопка или часть названия."""
     ch = state.choosing
     if not ch:
         return False
     said = norm(text)
+    if ch["kind"] == "allergy":
+        return _allergy_answer(state, ch, said, p, notes if notes is not None else [])
     if ch["kind"] == "restaurant":
         rests = ch["rests"]
         r = next((x for x in rests if norm(x) == said), None) or (p.restaurant if p.restaurant in rests else None)
@@ -376,6 +417,12 @@ def _answer_choice(state: DialogState, text: str, p: Parsed) -> bool:
 def _auto_choice(state: DialogState, notes: list[str]) -> None:
     """Гость не выбрал из списка, а написал другое: берём первый вариант и честно говорим об этом."""
     ch, state.choosing = state.choosing, None
+    if ch["kind"] == "allergy":                 # не ответил на «Всё равно добавить?»: без согласия не добавляем
+        idx = ch.get("idx", -1)
+        if 0 <= idx < len(state.want):
+            state.want.pop(idx)
+            notes.append(_skipped(state, ch["ids"]))
+        return
     if ch["kind"] == "restaurant":
         _choose_restaurant(state, ch["rests"][0])
         notes.append(t(state.lang, "start_with", restaurant=ch["rests"][0]))
@@ -428,7 +475,7 @@ def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | N
     later: list[str] = []      # блюда из другого ресторана: «закажем следующим заказом» одной строкой
     for item in list(state.want):        # новые ограничения могли закрыть уже выбранное блюдо
         d = menu.get(item["id"]) if item.get("id") else None
-        if d and (why := wants.why_not(d, **f)):
+        if d and not item.get("allergy_ok") and (why := wants.why_not(d, **f)):
             notes.append(t(lang, "menu_pick_blocked", name=d.name, why=", ".join(why)))
             state.want.remove(item)
 
@@ -465,6 +512,15 @@ def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | N
         found = wants.find(item, scope, f)
         if found.related:
             notes.append(t(lang, "want_related", names=_names((d for d, _ in found.related), lang), what=found.related[0][1]))
+        allergic = [d for d, _ in found.blocked if menu.blocked_by(d, f.get("allergens", ()))]
+        said_name = norm(item.get("said") or "")
+        named = [d for d in allergic if norm(d.name) in (said_name, item.get("key") or "")]
+        # конкретное блюдо: точное название или одно-два совпадения («том ям» в Wok Point); «пицца» — это вид блюда
+        allergic = named or (allergic if len(allergic) <= 2 else [])
+        if not found.allowed and allergic and not wants.is_generic(item) and question is None:
+            # гость назвал конкретное блюдо, а в описании его аллерген: предупреждаем и спрашиваем, не отказываем молча
+            question = _allergy_question(state, item, allergic[:LOOKUP_LIMIT], f)
+            continue
         if not found.allowed:
             notes += _missing_item(state, item, scope, found)
             if scope and found.elsewhere and not side and state.want != [item] and wants.matches(item, with_words=False):
@@ -477,7 +533,8 @@ def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | N
         found.allowed.sort(key=lambda d: d.course == "детское" and not state.kids)
         key = item.get("key") or ""
         said = norm(item.get("said") or "")
-        # при аллергии точное название сразу не берём: сначала предупреждаем и спрашиваем (полного состава нет)
+        # при аллергии точное название сразу не берём: гость выбирает сам, а блюдо с аллергеном
+        # или неизвестным составом ниже ещё переспросим (полного состава нет)
         exact_ok = len(said.split()) > 1 and not f.get("allergens")
         said_exact = [d for d in found.allowed if norm(d.name) == said] if exact_ok else []
         if len(said_exact) == 1:   # одно слово («плов») — это вид блюда, а не название: там выбор
@@ -495,9 +552,28 @@ def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | N
             state.choosing = {"kind": "dish", "idx": state.want.index(item), "ids": [d.id for d in choices]}
             question = _join(t(lang, "want_choose", what=item["said"]), _dish_lines(choices, numbered=True),
                              t(lang, "want_choose_hint"))
+    if question is None and f.get("allergens"):
+        # блюдо с неизвестным составом при аллергии: сначала предупреждаем и спрашиваем, потом добавляем
+        for idx, item in enumerate(state.want):
+            d = menu.get(item["id"]) if item.get("id") else None
+            if d and not item.get("allergy_ok") and _unknown(d):
+                del item["id"]
+                state.choosing = {"kind": "allergy", "idx": idx, "ids": [d.id]}
+                question = t(lang, "allergy_unknown_ask", name=d.name, allergens=", ".join(f["allergens"]))
+                break
     if later:
         notes.append(t(lang, "one_restaurant_note", what=", ".join(later)))
     return notes, question
+
+
+def _allergy_question(state: DialogState, item: dict, dishes: list[Dish], f: dict) -> str:
+    lang, allergens = state.lang, ", ".join(f["allergens"])
+    state.choosing = {"kind": "allergy", "idx": state.want.index(item), "ids": [d.id for d in dishes]}
+    items = ", ".join(dict.fromkeys(a for d in dishes for a in menu.blocked_by(d, f["allergens"])))
+    if len(dishes) == 1:
+        return t(lang, "allergy_ask_one", name=dishes[0].name, items=items, allergens=allergens)
+    return _join(t(lang, "allergy_ask_many", names=_names(dishes, lang), items=items, allergens=allergens),
+                 _dish_lines(dishes, numbered=True), t(lang, "allergy_ask_many_hint"))
 
 
 def _ask_qty(state: DialogState) -> str | None:
@@ -674,8 +750,8 @@ def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], u
         # «нам на троих бургеры»: одно названное основное блюдо без количества — каждому по порции
         mains = [i for i in wanted if not i.get("qty") and menu.get(i["id"]).course in menu.MAIN]
         each = state.people if len(mains) == 1 and state.people and state.people > 1 else None
-        must = tuple((i["id"], i.get("qty") or (each if i in mains else None), i in mains and each is not None)
-                     for i in wanted)
+        must = tuple((i["id"], i.get("qty") or (each if i in mains else None), i in mains and each is not None,
+                      bool(i.get("allergy_ok"))) for i in wanted)
         kwargs = dict(cuisine=state.cuisine, kids=state.kids, must=must, spicy_first=state.want_spicy,
                       **_filters(state))
         plans = planner.best_plans(open_ or restaurants, people, budget, **kwargs)
@@ -762,6 +838,10 @@ def _comments(state: DialogState, lines: list[tuple[Dish, int]], final: bool = F
         elif spicy and not final:
             out.append(t(lang, "c_spicy", names=", ".join(spicy)))
     if limits["allergens"]:
+        for d in dict.fromkeys(dishes):          # блюдо с аллергеном гость подтвердил сам: пишем об этом всегда
+            kept = menu.blocked_by(d, limits["allergens"])
+            if kept:
+                out.append(t(lang, "c_allergy_kept", name=d.name, items=", ".join(kept)))
         if not final:
             out.append(t(lang, "c_allergy_removed", items=", ".join(limits["allergens"])))
         out.append(t(lang, "c_allergy", items=", ".join(limits["allergens"])))          # про аллергию — в наборе и в итоговом заказе всегда
@@ -1117,7 +1197,8 @@ def _plan_here(state: DialogState, budget: int) -> planner.Plan | None:
     """Новый набор в том же ресторане, с теми же ограничениями и названными блюдами."""
     r = _restaurant_of(state.cart)
     cuisine = state.cuisine if state.cuisine and r in menu.restaurants_for(state.cuisine) else None
-    must = tuple((i["id"], i.get("qty"), False) for i in _wanted(state) if menu.get(i["id"]).restaurant == r)
+    must = tuple((i["id"], i.get("qty"), False, bool(i.get("allergy_ok"))) for i in _wanted(state)
+                 if menu.get(i["id"]).restaurant == r)
     return planner.plan(r, state.people or 1, budget, cuisine=cuisine, kids=state.kids, must=must,
                         spicy_first=state.want_spicy, **_filters(state))
 
@@ -1385,7 +1466,7 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
             p.people = p.portions
         portions = bool(lacking)
     had_cart = bool(state.cart)
-    answered = _answer_choice(state, text, p)
+    answered = _answer_choice(state, text, p, notes)
     if answered:                    # кнопка «Плов чайханский, AFSONA» — это выбор, а не новое блюдо
         p = Parsed(text=text, lang=p.lang, intents=p.intents)
     elif state.choosing:
@@ -1695,6 +1776,12 @@ def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
             return [(r, r) for r in state.choosing["rests"]], True
         if state.choosing["kind"] == "replace":
             return [(d.name, d.name) for d in (menu.get(i) for i in state.choosing["ids"]) if d], True
+        if state.choosing["kind"] == "allergy":
+            ids = [i for i in state.choosing["ids"] if menu.get(i)]
+            if len(ids) == 1:
+                return [(t(state.lang, "btn_allergy_yes"), "да"), (t(state.lang, "btn_allergy_no"), "нет")], True
+            return [(_label(menu.get(i)), _label(menu.get(i))) for i in ids] + \
+                [(t(state.lang, "btn_allergy_none"), "нет")], True
         return [(_label(d), _label(d)) for d in (menu.get(i) for i in state.choosing["ids"]) if d], True
     if state.status == "proposed":
         keys = ["delivery", "pickup", "cheaper", "fuller", "replace"]

@@ -259,6 +259,8 @@ def _restrictions(t: str) -> tuple[list[str], list[str]]:
     for part in re.findall(r"аллерг\w*(?:\s+на)?\s+([а-я ,и]+)|непереносим\w*\s+([а-я ]+)", t):
         chunk = re.split(r"\b(?:без|не|кроме)\b", " ".join(part))[0]   # «аллергия на орехи, без лука»: лук не аллергия
         allergens += [a for a, p in ALLERGEN_WORDS if re.search(p, chunk) and a not in allergens]
+    for word in re.findall(r"([а-я]+?)(?:га|ге|ка|ке)\s+аллерги", t):     # «жаңғаққа аллергия бар», «балыққа аллергиям»
+        allergens += [a for a, p in ALLERGEN_WORDS if re.search(p, word) and a not in allergens]
     for chunk in re.findall(r"\bбез\s+([а-я]+)|([а-я]+)сыз\b", t):
         word = " ".join(chunk)
         avoid += [a for a, p in ALLERGEN_WORDS if re.search(p, word) and a not in allergens and a not in avoid]

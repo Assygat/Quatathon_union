@@ -107,7 +107,8 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
         d = menu.get(dish_id)
         if d is None or d.restaurant != restaurant or d.id in used:
             continue
-        if d not in menu.search(restaurant=restaurant, **{**filters, "cuisine": None, "diet": ()}):
+        confirmed = len(flex) > 1 and flex[1]   # гость сам подтвердил блюдо, хотя в нём указан его аллерген
+        if not confirmed and d not in menu.search(restaurant=restaurant, **{**filters, "cuisine": None, "diet": ()}):
             continue
         n = qty or 1
         counts = d.course in menu.MAIN | menu.GROUP or d.course == "суп"
