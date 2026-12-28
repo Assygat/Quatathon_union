@@ -48,6 +48,7 @@ class DialogState:
     profile: dict = field(default_factory=dict)          # сохранённый профиль (с согласия), загружен к заказу
     profile_loaded: bool = False
     profile_offer: dict | None = None   # спросили «запомнить?», ждём ответа
+    operator_noted: bool = False        # «состав уточнит оператор» уже сказали в этом заказе
 
     def to_dict(self) -> dict:
         return asdict(self)

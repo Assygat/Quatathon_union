@@ -58,7 +58,7 @@ def test_case_dialog_full_path(caplog):
     assert "Wok Point" in r
     assert {d.restaurant for d, _ in chat.cart()} == {"Wok Point"}
     assert totals_in(r) == [chat.total()] and chat.total() <= 7000
-    assert "доставка или самовывоз" in r.lower()
+    assert "всё устраивает?" in r.lower()
 
     r = chat("А без острого?")
     assert "Кимчи бейс" not in r and "Токпокки" not in r
@@ -69,13 +69,13 @@ def test_case_dialog_full_path(caplog):
     r = chat("Ок, доставка к 19:00")
     assert "Картофель фри" in r and money(1190) in r
     assert money(7000 - before) in r                     # сколько не хватает до бесплатной доставки
-    assert money(before + 1190) in r and "выше вашего бюджета" in r
+    assert money(before + 1190) in r and "выше бюджета" in r
     assert chat.state.time is not None                   # время уже понято, второй раз не спрашиваем
 
     r = chat("ул. Абая 10, по городу, наличные, да")
-    assert "Проверьте заказ" in r
+    assert "Адрес верный?" in r
     assert totals_in(r) == [before + 1190] == [chat.total()]
-    assert "Доставка бесплатно" in r and "сегодня в 19:00" in r
+    assert "Доставка: по городу, бесплатно" in r and "Время: сегодня в 19:00" in r
 
     with caplog.at_level(logging.INFO, logger="quatathon.engine"):
         r = chat("да")
@@ -102,7 +102,7 @@ def test_pizza_with_pineapple_from_sarqyt_is_honest_no():
 def test_feed_three_for_500_gives_real_cheapest_and_says_so():
     chat = Chat()
     r = chat("Накорми троих на 500 ₸")
-    assert "больше бюджета" in r
+    assert "Выше бюджета на" in r
     assert chat.state.over_budget
     assert sum(q for _, q in chat.cart()) == 3
     assert totals_in(r) == [chat.total()] and chat.total() <= 4770   # не дороже варианта из кейса
@@ -134,7 +134,7 @@ def test_at_18_50_order_for_19_00_gets_19_50():
     r = chat("к 19:00, наличные")
     assert "сегодня в 19:50" in r
     r = chat("да")
-    assert "сегодня в 19:50" in r and "Проверьте заказ" in r
+    assert "Время: сегодня в 19:50" in r and "*Ваш заказ*" in r
 
 
 def test_message_too_soon_before_any_order():
@@ -187,7 +187,7 @@ def _summary_for(cart):
 
 def test_summary_exactly_7000_is_free():
     r = _summary_for([["MK754", 4]])                      # 4 × 1 750 = 7 000
-    assert "Итого: 7 000 ₸" in r and "Доставка бесплатно" in r
+    assert "*Итого: 7 000 ₸*" in r and "Доставка: по городу, бесплатно" in r
 
 
 def test_summary_6990_is_from_600_and_not_added():
@@ -207,9 +207,9 @@ def test_change_people_budget_restaurant_mid_order_keeps_details():
     assert chat.state.status == "confirm"
 
     r = chat("нас трое")
-    assert chat.state.people == 3 and "Набор на 3 чел." in r
+    assert chat.state.people == 3 and "На троих" in r
     assert chat.state.address == "ул. Абая 10" and chat.state.payment == "card"   # известное не теряем
-    assert "Проверьте заказ" in r                         # всё остальное известно: сразу итог
+    assert "Адрес верный?" in r                           # всё остальное известно: сразу вопрос об итоге
 
     chat("бюджет 12000 ₸")
     assert chat.state.budget == 12000 and chat.total() <= 12000
@@ -223,11 +223,11 @@ def test_declined_upsell_is_not_offered_again():
     chat = Chat("13:00")
     chat("азиатское, нас двое, до 7000")
     r = chat("доставка")
-    assert "Добавить?" in r
+    assert "Добавить " in r
     chat("ул. Абая 10, по городу, к 19:00, наличные, нет")
     assert chat.state.upsell_declined
     r = chat("нас трое")
-    assert "Добавить?" not in r
+    assert "Добавить " not in r
     assert "Картофель фри" not in r
 
 
@@ -237,7 +237,7 @@ def test_upsell_accepted_once_only():
     chat("доставка")
     r = chat("да")
     assert "Картофель фри" in [d.name for d, _ in chat.cart()]
-    assert "Добавить?" not in r
+    assert "Добавить " not in r
 
 
 # --- ограничения -----------------------------------------------------------
@@ -248,7 +248,7 @@ def test_nut_allergy_excludes_mentions_and_hidden():
     r = chat("нас трое до 10000")
     for d, _ in chat.cart():
         assert "орехи" not in d.mentions and "орехи" not in d.likely_hidden
-    assert "Полного состава у меня нет" in r
+    assert "полного состава нет, вопрос передам оператору" in r
 
 
 def test_table_5_removes_spicy_without_diagnosis():
@@ -312,7 +312,7 @@ def test_something_up_to_5000_asks_then_proposes():
     r = chat("что-нибудь до 5 000")
     assert r == t("ru", "ask_people_spicy")
     r = chat("нас двое, не острое")
-    assert "Набор на 2 чел." in r and chat.total() <= 5000
+    assert "На двоих" in r and chat.total() <= 5000
     assert not any(d.spicy for d, _ in chat.cart())
 
 
@@ -348,9 +348,9 @@ def test_address_words_do_not_change_order():
     chat("азиатское, нас двое, до 7000")
     r = chat("доставка, ул. Восточная 5, по городу, к 19:00, наличные")
     assert chat.state.cuisine == "asian" and chat.state.address == "ул. Восточная 5"
-    assert "Обновил" not in r and "Добавить?" in r      # набор не пересобран, осталась одна допродажа
+    assert "Обновил" not in r and "Добавить " in r      # набор не пересобран, осталась одна допродажа
     r = chat("нет")
-    assert "Проверьте заказ" in r
+    assert "Адрес верный?" in r
 
 
 def test_new_order_after_done():
@@ -362,7 +362,7 @@ def test_new_order_after_done():
     assert chat.state.status == "done"
     assert "уже у оператора" in chat("ещё вопрос")
     r = chat("нас трое, до 9000")
-    assert "Набор на 3 чел." in r and chat.state.order_id is None
+    assert "На троих" in r and chat.state.order_id is None
 
 
 # --- случайные запросы -----------------------------------------------------
@@ -385,5 +385,5 @@ def test_200_random_requests_totals_are_real():
         assert totals_in(r) == [chat.total()], r
         if not chat.state.over_budget:
             assert chat.total() <= budget, r
-        for line in re.findall(r"^- (.+?)(?::| -) ", r, flags=re.M):
+        for line in re.findall(r"^(.+?)  ×\d+$", r, flags=re.M):    # позиции чека «Воккер  ×2»
             assert line in names, line

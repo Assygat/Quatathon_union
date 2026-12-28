@@ -295,6 +295,17 @@ def _intents(t: str) -> set[str]:
                  r"доставк\w*\b.*(?:сколько|стоит|стоимост|бесплатн|до скольки|работает)|"
                  r"жеткизу\w*\s+(?:канша|кашан|бар ма|тегин)", t):
         found.add("delivery_info")
+    # кнопки под набором и в итоговом заказе
+    if re.search(r"\bдешевле\b|\bподешевле\b|арзанырак|арзан\w* болсын", t):
+        found.add("cheaper")
+    if re.search(r"\bсытнее\b|\bпосытнее\b|побольше еды|\bтокырак\b", t):
+        found.add("fuller")
+    if re.search(r"\bзамени\w*|\bзаменить\b|\bауыстыр\w*", t):
+        found.add("replace")
+    if re.search(r"(?:измени|поменя|смени)\w*\s+адрес|другой адрес|мекенжайды озгерт", t):
+        found.add("change_address")
+    if re.search(r"(?:измени|поменя)\w*\s+заказ|тапсырысты озгерт", t):
+        found.add("change_order")
     if re.search(r"спасибо|рахмет|благодарю", t):
         found.add("thanks")
     if re.search(r"\bменю\b|что есть|что у вас есть|не бар", t):

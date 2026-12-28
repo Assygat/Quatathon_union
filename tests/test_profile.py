@@ -97,12 +97,12 @@ def test_saved_allergy_applies_to_new_order_with_reminder():
     g.order("нас двое, до 9 000, турецкое, аллергия на орехи")
     g("да, запомни")
     r = g("нас трое, до 12 000, азиатское")             # новый заказ, про орехи ни слова
-    assert "Учитываю ваш профиль: аллергия: орехи." in r.text
-    assert "Убрал блюда, где в описании есть: орехи" in r.text
+    assert "✓ Профиль: аллергия: орехи" in r.text
+    assert "✕ Убрал: блюда, где указано: орехи" in r.text
     assert g.cart() and nut_free(g.cart())
     assert g.state.allergens == []                      # профиль не смешивается с заказом
     r = g("а лучше казахское")                          # каждый подбор, не только первый
-    assert "Учитываю ваш профиль" in r.text and nut_free(g.cart())
+    assert "✓ Профиль" in r.text and nut_free(g.cart())
 
 
 def test_profile_allergy_reaches_operator_and_receipt():
@@ -111,7 +111,7 @@ def test_profile_allergy_reaches_operator_and_receipt():
     replies = g.order()
     order = storage.get_order(g.state.order_id)
     assert order["allergens"] == ["орехи"]
-    assert "(орехи) предупрежу оператора" in replies[-2].text   # «Проверьте заказ» напоминает
+    assert "! Аллергия (орехи)" in replies[-2].text   # итог заказа напоминает
     assert "орехи" in receipts.receipt_order(g.state.order_id, order)["note"]
 
 
@@ -236,6 +236,6 @@ def test_web_start_over_keeps_profile_forget_removes_it():
     c.post("/chat/api/reset")
     assert storage.load_profile(uid)
     data = c.post("/chat/api/message", json={"text": "нас двое, до 9 000, азиатское"}).json()
-    assert "Учитываю ваш профиль" in data["reply"]
+    assert "✓ Профиль" in data["reply"]
     c.post("/chat/api/message", json={"text": "забудь меня"})
     assert storage.load_profile(uid) is None and storage.load_state(uid) is None

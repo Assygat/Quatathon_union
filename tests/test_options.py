@@ -63,7 +63,7 @@ def test_every_button_text_is_understood_by_rules(lang, key):
 
 def test_buttons_follow_the_order():
     r = send(CASE)
-    assert labels(r)[:2] == ["Доставка", "Самовывоз"] and "Без острого" in labels(r)
+    assert labels(r)[:5] == ["Доставка", "Самовывоз", "Дешевле", "Сытнее", "Заменить блюдо"] and "Без острого" in labels(r)
     r = send("без острого")
     assert "Без острого" not in labels(r)
     r = send("доставка")
@@ -75,7 +75,7 @@ def test_buttons_follow_the_order():
             r = send(text)
     assert state().status == "details"                              # адрес кнопкой не выбрать
     r = send("ул. Тестовая 10, кв 5")
-    assert state().status == "confirm" and labels(r) == ["Да, всё верно", "Изменить"]
+    assert state().status == "confirm" and labels(r) == ["Всё верно", "Изменить адрес", "Изменить заказ"]
     r = send("да")
     assert state().status == "done" and r.options == () and r.receipt_url
 

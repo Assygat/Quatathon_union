@@ -33,8 +33,8 @@ def test_new_run_starts_fresh_dialog(tmp_path, capsys, monkeypatch):
     capsys.readouterr()
     simulator.main(["--now", "13:00", "--db", db, "-m", "самовывоз"])
     out = capsys.readouterr().out
-    assert "Самовывоз из" not in out          # прошлый диалог не продолжился без --keep
+    assert "Самовывоз: " not in out          # прошлый диалог не продолжился без --keep
     simulator.main(["--now", "13:00", "--db", db, "-m", "нас двое, до 7000"])
     capsys.readouterr()
     simulator.main(["--now", "13:00", "--db", db, "--keep", "-m", "самовывоз"])
-    assert "Самовывоз из" in capsys.readouterr().out
+    assert "Самовывоз: " in capsys.readouterr().out

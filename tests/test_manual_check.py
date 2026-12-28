@@ -77,7 +77,7 @@ def test_doner_two_pieces_pickup_in_two_hours_keeps_everything():
     assert datetime.fromisoformat(g.state.time) == AT + timedelta(hours=2)
     assert not ask_budget(r) and "Напишите время" not in r            # известное не переспрашиваем
     r = g("наличные, нет")
-    assert "Проверьте заказ" in r and "сегодня в 16:00" in r and "2 × 2 890 ₸ = 5 780 ₸" in r
+    assert "*Ваш заказ*" in r and "Время: сегодня в 16:00" in r and "Донер из курицы  ×2\n5 780 ₸" in r
     g.finish("да")
 
 
@@ -87,7 +87,7 @@ def test_pizza_three_pieces_and_cola_keeps_quantity_and_cola():
     r = g("1")
     assert g.cart() == {"Пицца «Маргарита»": 3, "Кока-Кола": 1}
     assert {menu.get(i).restaurant for i, _ in g.state.cart} == {"Taksim Fast Food"}
-    assert "Пицца «Маргарита»: 3 × 2 690 ₸ = 8 070 ₸" in r and "Итого: 9 020 ₸" in r
+    assert "Пицца «Маргарита»  ×3\n8 070 ₸" in r and "*Итого: 9 020 ₸*" in r
     assert not ask_budget(r)
     g.finish("самовывоз", "как можно скорее, картой, нет", "да")
 
@@ -185,7 +185,7 @@ def test_one_person_gets_set_without_asking_people_again(text):
     g = Guest()
     r = g(text)
     assert "Сколько вас" not in r
-    assert "Набор на 1 чел.:" in r and g.state.people == 1
+    assert "*Ваш набор*" in r and "На " not in r and g.state.people == 1
     g.finish("самовывоз", "как можно скорее, наличные, нет", "да")
 
 
@@ -207,7 +207,7 @@ def test_fish_allergy_and_tom_yum_is_warned_and_fish_versions_not_offered():
     r = g("один")
     dish = menu.get(g.state.cart[0][0])
     assert "рыба" not in dish.mentions
-    assert "Полного состава у меня нет" in r
+    assert "! Аллергия (рыба): полного состава нет" in r
     g.finish("самовывоз", "как можно скорее, наличные, нет", "да")
 
 
@@ -256,7 +256,7 @@ def test_without_cuisine_two_different_restaurants_and_not_always_taksim():
         r = g("нас двое, до 8000")
         main = menu.get(g.state.cart[0][0]).restaurant
         first.add(main)
-        assert "Кухню вы не назвали, поэтому даю два разных ресторана" in r
+        assert r.startswith(f"Кухню вы не назвали: советую {main}, второй вариант внизу.")
         alt = re.search(r"Ещё вариант: (.+?) \(", r).group(1)
         assert alt != main
     assert len(first) >= 3 and first != {"Taksim Fast Food"}
@@ -271,12 +271,13 @@ def test_same_guest_keeps_restaurant_when_set_is_rebuilt():
 
 
 @pytest.mark.parametrize("text, reason", [
-    ("азиатское, нас двое, до 7000", "Это ваша кухня"),
-    ("нас двое, до 9000, Sarqyt", "Это ресторан, который вы выбрали"),
-    ("детское меню, нас трое, до 9000", "Здесь есть детское меню"),
-    ("хочу лагман сомян из AFSONA, двое, до 12000", "Выбрал его, потому что здесь есть то, что вы назвали"),
+    ("азиатское, нас двое, до 7000", "Советую Wok Point: это ваша кухня"),
+    ("нас двое, до 9000, Sarqyt", "Собрал в Sarqyt, как вы просили."),
+    ("детское меню, нас трое, до 9000", ": здесь есть детское меню."),
+    ("хочу лагман сомян из AFSONA, двое, до 12000", "Советую AFSONA: здесь есть то, что вы назвали."),
 ])
 def test_every_proposal_explains_restaurant(text, reason):
     r = Guest()(text)
     assert "Под «" not in r, r
-    assert reason in r
+    why, receipt = r.split("\n\n")[:2]
+    assert reason in why and receipt.startswith("*Ваш набор*")      # одна фраза до чека

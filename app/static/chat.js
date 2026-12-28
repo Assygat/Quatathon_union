@@ -30,10 +30,63 @@
 
   function scrollDown() { log.scrollTop = log.scrollHeight; }
 
+  // «*жирный*» — разметка WhatsApp; в веб-чате звёздочки не показываем
+  function plain(text) { return (text || "").replace(/\*([^*\n]+)\*/g, "$1"); }
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function money(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " ₸"; }
+
+  // Карточка-чек: те же данные, что в тексте для WhatsApp, цены справа
+  function receiptCard(c) {
+    var box = el("div", "card");
+    var head = el("div", "card-head");
+    head.appendChild(el("div", "card-title", c.title));
+    head.appendChild(el("div", "card-rest", c.restaurant));
+    box.appendChild(head);
+    var list = el("ul", "card-items");
+    c.items.forEach(function (it) {
+      var li = el("li", "card-item");
+      li.appendChild(el("span", "card-name", it.name));
+      li.appendChild(el("span", "card-qty", "×" + it.qty));
+      li.appendChild(el("span", "card-sum", money(it.sum)));
+      list.appendChild(li);
+    });
+    box.appendChild(list);
+    var total = el("div", "card-total");
+    total.appendChild(el("span", "", c.total_text.split(":")[0]));
+    total.appendChild(el("span", "card-total-sum", money(c.total)));
+    box.appendChild(total);
+    if (c.people) box.appendChild(el("div", "card-people", c.people));
+    if (c.comments.length || c.info.length) {
+      var notes = el("div", "card-notes");
+      c.comments.forEach(function (line) { notes.appendChild(el("div", "card-note", line)); });
+      c.info.forEach(function (row) {
+        var d = el("div", "card-info");
+        d.appendChild(el("span", "card-label", row.label));
+        d.appendChild(el("span", "card-value", row.value));
+        notes.appendChild(d);
+      });
+      box.appendChild(notes);
+    }
+    return box;
+  }
+
   function bubble(item) {
     var div = document.createElement("div");
     div.className = "msg " + item.who;
-    div.textContent = item.text;
+    if (item.card && item.card.card) {
+      if (item.card.before) div.appendChild(el("p", "card-before", plain(item.card.before)));
+      div.appendChild(receiptCard(item.card.card));
+      if (item.card.after) div.appendChild(el("p", "card-after", plain(item.card.after)));
+    } else {
+      div.textContent = plain(item.text);
+    }
     if (item.receipt) {
       var link = document.createElement("a");
       link.className = "receipt";
@@ -139,7 +192,8 @@
     }).then(function (r) {
       pending.remove();
       if (r.status === 200 && r.data.reply) {
-        add({ who: "bot", text: r.data.reply, receipt: r.data.receipt || null, options: r.data.options || [] });
+        add({ who: "bot", text: r.data.reply, receipt: r.data.receipt || null, card: r.data.card || null,
+              options: r.data.options || [] });
       } else if (r.data && r.data.error) {
         add({ who: "note", text: r.data.error }, false);
       } else if (r.status !== 200) {
@@ -191,7 +245,7 @@
     if (history.length) {
       history.forEach(function (item, i) {
         var last = i === history.length - 1;
-        bubble(last ? item : { who: item.who, text: item.text, receipt: item.receipt });
+        bubble(last ? item : { who: item.who, text: item.text, receipt: item.receipt, card: item.card });
       });
       showExamples(history.length <= 1);
     } else {

@@ -69,7 +69,7 @@ def test_two_portions_after_proposal_rebuilds_for_two():
     g("1")
     assert g.state.people == 1
     r = g("2 порции")
-    assert g.state.people == 2 and "Набор на 2 чел." in r
+    assert g.state.people == 2 and "На двоих" in r
     assert g.state.address is None
 
 

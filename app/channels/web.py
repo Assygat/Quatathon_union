@@ -179,7 +179,8 @@ def message(body: ChatIn, request: Request, response: Response):
         return _no_store(JSONResponse({"reply": None, "duplicate": True}))
     reply = engine.handle_reply(IncomingMessage("web", msg_id, uid, body.text))
     _no_store(response)
-    return {"reply": reply.text, "receipt": reply.receipt_url,
+    # card: тот же чек структурой (что до чека, сам чек, вопрос после) — страница рисует карточку
+    return {"reply": reply.text, "receipt": reply.receipt_url, "card": reply.receipt,
             "options": [{"label": label, "text": text} for label, text in reply.options]}
 
 

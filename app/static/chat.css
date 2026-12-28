@@ -279,3 +279,28 @@ body {
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Карточка-чек (CLAUDE.md 5.1): цены справа, пунктир между блоками, крупный итог */
+.msg.bot .card-before, .msg.bot .card-after { margin: 0; white-space: pre-line; }
+.card {
+  margin: 10px 0;
+  padding: 12px 14px;
+  background: #FFFDF8;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.card-head { padding-bottom: 8px; border-bottom: 2px dashed var(--line); }
+.card-title { font-weight: 700; font-size: 17px; }
+.card-rest { color: var(--muted); font-size: 14px; }
+.card-items { list-style: none; margin: 0; padding: 8px 0; border-bottom: 2px dashed var(--line); }
+.card-item { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: baseline; padding: 4px 0; }
+.card-qty { color: var(--muted); font-size: 14px; }
+.card-sum { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.card-total { display: flex; justify-content: space-between; padding-top: 8px; font-weight: 700; font-size: 18px; }
+.card-total-sum { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--teal); }
+.card-people { color: var(--muted); font-size: 14px; }
+.card-notes { margin-top: 8px; padding-top: 8px; border-top: 2px dashed var(--line); font-size: 14px; }
+.card-note { padding: 1px 0; }
+.card-info { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
+.card-label { color: var(--muted); }
+.card-value { text-align: right; }

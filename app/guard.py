@@ -13,6 +13,9 @@
    есть в базе; блюдо и цена в допродаже совпадают с базой.
 4. Любая сумма «N ₸» в ответе посчитана кодом в этом ответе (templates.money)
    или записана в самих шаблонах. Число из ниоткуда — ошибка.
+5. Чек (CLAUDE.md 5.1): ресторан под заголовком «*Ваш набор*» есть в базе; каждая позиция
+   «Блюдо  ×2» со строкой суммы под ней — блюдо этого ресторана, сумма = цена из базы × количество;
+   строка с одной суммой без блюда над ней — ошибка; «*Итого*» равно сумме позиций.
 """
 
 from __future__ import annotations
@@ -29,6 +32,9 @@ LINE_QTY = re.compile(r"^- (?P<name>.+): (?P<q>\d+) × (?P<price>\d[\d ]*) ₸ =
 LINE_ONE = re.compile(r"^(?:\d{1,2} )?- (?P<name>.+) - (?P<price>\d[\d ]*) ₸\s*$", re.M)   # «1 - Плов, AFSONA - 3 390 ₸»
 TOTAL = re.compile(r"Итого: (\d[\d ]*) ₸|Барлығы: (\d[\d ]*) ₸")
 HEADER = re.compile(r"^(?P<restaurant>[^\n:-][^\n:]*):$", re.M)
+CARD_HEAD = re.compile(r"^\*(?P<title>[^*\n]+)\*\n(?P<restaurant>[^\n]+)$", re.M)    # «*Ваш набор*\nWok Point»
+CARD_ITEM = re.compile(r"^(?P<name>[^\n]+?)  ×(?P<q>\d+)\n(?P<sum>\d[\d ]*) ₸$", re.M)  # «Воккер  ×2\n6 380 ₸»
+BARE_SUM = re.compile(r"^\d[\d ]* ₸$", re.M)
 SKIP_KEYS = {"spice_warning"}   # начинается с {name}: совпала бы с любой строкой «Время: …»
 
 
@@ -66,7 +72,7 @@ def _pattern(template: str) -> re.Pattern | None:
             out.append(re.escape(part))
         elif m.group(1) in ("restaurant", "name") and m.group(1) not in used:
             used.add(m.group(1))
-            out.append(rf"(?P<{m.group(1)}>[^\n]+?)")
+            out.append(rf"(?P<{m.group(1)}>[^\n:]+?)" if m.group(1) == "restaurant" else r"(?P<name>[^\n]+?)")
         elif m.group(1) == "price" and "price" not in used:
             used.add("price")
             out.append(r"(?P<price>\d[\d ]*) ₸")
@@ -130,6 +136,15 @@ def check(text: str, computed: list[int] | set[int] | None = None) -> list[str]:
     for m in HEADER.finditer(text):
         if m.group("restaurant") in names:
             mentioned.add(m.group("restaurant"))
+    heads: list[tuple[int, str]] = []
+    for m in CARD_HEAD.finditer(text):
+        if re.match(r"(Итого|Барлығы):", m["title"]):
+            continue
+        if m["restaurant"] not in names:
+            problems.append(f"ресторана нет в базе: «{m['restaurant']}»")
+        else:
+            mentioned.add(m["restaurant"])
+            heads.append((m.start(), m["restaurant"]))
 
     def lookup(name: str) -> bool:
         """«- Плов, AFSONA - 3 390 ₸» — вариант из поиска, а не строка набора: в «Итого» не входит."""
@@ -151,6 +166,21 @@ def check(text: str, computed: list[int] | set[int] | None = None) -> list[str]:
 
     events = []                          # (позиция, «строка» или «итог», сумма)
     line_sums: list[int] = []
+    item_sums: set[int] = set()           # позиции строк-сумм, которые стоят под блюдом
+    for m in CARD_ITEM.finditer(text):
+        q, total = int(m["q"]), _num(m["sum"])
+        item_sums.add(m.start("sum"))
+        r = next((r for pos, r in reversed(heads) if pos < m.start()), None)
+        if m["name"] not in prices:
+            problems.append(f"блюда нет в базе: «{m['name']}»")
+        elif q < 1 or not any((r is None or rr == r) and p * q == total for rr, p in prices[m["name"]]):
+            problems.append(f"сумма «{m['name']}» ×{q} = {total} ₸ не совпадает с ценой в базе")
+        if r is None:
+            problems.append(f"позиция «{m['name']}» вне чека с рестораном")
+        events.append((m.start(), "line", total))
+    for m in BARE_SUM.finditer(text):
+        if m.start() not in item_sums:
+            problems.append(f"сумма без блюда: «{m.group(0)}»")
     for m in LINE_QTY.finditer(text):
         price, q, total = _num(m["price"]), int(m["q"]), _num(m["sum"])
         if price * q != total:

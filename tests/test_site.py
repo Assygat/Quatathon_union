@@ -200,7 +200,7 @@ def test_menu_pick_over_budget_is_explained():
     g = Guest()
     reply = g(order_text("MK063") + ", нас трое, до 6000").text   # 2 790 + 2 × 1 790 > 6 000
     assert "MK063" not in g.cart_ids()
-    assert "«Жареный рис с курицей» не помещается в бюджет" in reply
+    assert "! «Жареный рис с курицей» не поместился в бюджет" in reply
 
 
 def test_menu_text_without_id_is_ordinary_text():
@@ -215,4 +215,4 @@ def test_web_chat_full_order_from_menu():
     replies = [c.post("/chat/api/message", json={"text": m}).json() for m in texts]
     assert "Выбрано в меню" in replies[0]["reply"]
     assert replies[-1]["receipt"]
-    assert "Жареный рис с курицей - 2 790 ₸" in replies[-1]["reply"]
+    assert "Жареный рис с курицей  ×1\n2 790 ₸" in replies[-1]["reply"]
