@@ -220,7 +220,7 @@ def test_named_dish_with_allergen_is_asked_not_refused():
     r = g("аллергия на рыбу, хочу том ям из Wok Point")
     assert "Какое выбрать?" in r                                   # два том-яма: сначала какой, потом про аллерген
     labels = [label for label, _ in g.last.options]
-    assert labels == ["Том-ям чикен, Wok Point", "Том-ям, Wok Point"]
+    assert labels == ["Том-ям чикен, Wok Point · 2 890 ₸", "Том-ям, Wok Point · 3 390 ₸"]   # на кнопке и цена
     assert storage.load_state("tom")["cart"] == []
     r = g("2")
     assert r == "В описании «Том-ям» указано: лосось, а у вас аллергия на рыбу. Точно добавить?"

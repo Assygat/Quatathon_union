@@ -19,6 +19,7 @@ def norm(text: str) -> str:
     text = (text or "").lower().translate(KZ_TO_RU)
     text = text.replace("\u00a0", " ")
     text = re.sub(r"[«»\"'`!?;()]", " ", text)
+    text = re.sub(r"пепп?ерон", "пепперон", text)    # «пепперони» и «пеперони»: в меню есть оба написания
     return re.sub(r"\s+", " ", text).strip()
 
 

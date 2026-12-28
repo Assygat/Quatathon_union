@@ -402,6 +402,7 @@ function drawSheet() {
   const facts = el("dl", { class: "facts" });
   const fact = (k, v) => { if (v) facts.append(el("dt", { text: k }), el("dd", { text: v })); };
   fact("Адрес", o.address ? o.address + (o.zone ? `, ${o.zone}` : "") : null);
+  fact("Для курьера", o.courier);
   fact("Филиал", o.branch);
   fact("Время", o.time_text);
   fact("Гостей", o.people ? String(o.people) : null);

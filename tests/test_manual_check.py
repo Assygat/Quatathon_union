@@ -124,7 +124,7 @@ def test_several_matches_are_numbered_and_chosen_by_number_or_name():
     r = g("хочу плов")
     lines = re.findall(r"^(\d) - (.+) - [\d ]+ ₸$", r, re.M)
     assert [n for n, _ in lines] == ["1", "2", "3", "4"]
-    assert [label for label, _ in g.last.options][:2] == ["Плов чайханский, AFSONA", "Плов, Afsona Family"]
+    assert [label for label, _ in g.last.options][:2] == ["Плов чайханский, AFSONA · 3 390 ₸", "Плов, Afsona Family · 3 590 ₸"]
     assert g.last.whatsapp_text.count("1 - ") == 1                     # в WhatsApp номера не дублируются
     g("праздничный")
     assert g.state.want[0]["id"] == "MK301"

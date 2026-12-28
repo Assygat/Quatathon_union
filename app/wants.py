@@ -29,6 +29,8 @@ DISHES: list[tuple[str, str, str]] = [
     ("гнездо глухаря", r"\bгнезд\w*\s+глухар\w*", r"гнезд\w* глухар"),
     ("айс-ти", r"\bайс[- ]?ти\b", r"айс[- ]?ти"),
     ("пицца", r"\bпицц\w*", r"пицц"),
+    ("пепперони", r"\bпепперон\w*", r"пепперон"),
+    ("маргарита", r"\bмаргарит\w*", r"маргарит"),
     ("бургер", r"\w*бургер\w*", r"бургер"),
     ("плов", r"\bплов\w*|\bпалау\w*", r"плов"),
     ("лагман", r"\bлагман\w*", r"лагман"),
@@ -171,7 +173,10 @@ def parse_items(t: str, restaurants: list[tuple[str, str]]) -> tuple[list[dict],
             else:
                 merged.append([s, e, [key]])
         seg_rest = next((name for name, pattern in restaurants if re.search(pattern, seg)), None)
+        used = 0                   # «омлет с пепперони»: «пепперони» — уточнение омлета, а не второе блюдо
         for s, e, keys in merged:
+            if s < used:
+                continue
             if NEGATION.search(seg[:s]):
                 removed += keys
                 continue
@@ -209,6 +214,7 @@ def parse_items(t: str, restaurants: list[tuple[str, str]]) -> tuple[list[dict],
                 if m:
                     qty = _qty(m.group(1))
             rest = seg_rest if len(named) > 1 else (named[0] if named else None)
+            used = len(seg) - len(after)
             said = seg[s:len(seg) - len(after)].strip() if words else seg[s:e].strip()
             if prev and words and _qualifier(prev.group(1), keys):
                 said = f"{prev.group(1)} {said}"
@@ -264,8 +270,11 @@ def exact_items(t: str, restaurants: list[tuple[str, str]]) -> tuple[list[dict],
             if rest is None and any(rx_key.search(m.group(0)) for rx_key in GUEST.values()):
                 continue   # «салат цезарь» есть в трёх ресторанах: это вид блюда, ресторан выберет разбор по видам
             taken.append((s, end))
-            found.append((s, {"key": None, "also": [], "said": menu.get(pick[0]).name, "words": [], "qty": qty,
-                              "rest": rest, "id": None, "exact": pick}))
+            item = {"key": None, "also": [], "said": menu.get(pick[0]).name, "words": [], "qty": qty,
+                    "rest": rest, "id": None, "exact": pick}
+            if len(named) == 1 and not here:
+                item["asked_in"] = named[0]      # «пицца цезарь из Taksim»: в Taksim её нет, скажем и покажем, где есть
+            found.append((s, item))
     for s, e in taken:
         t = t[:s] + " " * (e - s) + t[e:]
     return [item for _, item in sorted(found, key=lambda x: x[0])], t
@@ -296,6 +305,23 @@ def other_dish(d: Dish, key: str) -> bool:
     """В названии есть другое конкретное блюдо («Лагман сомян» для ключа «сомян»): это не вариант ключа."""
     return any(k != key and not p.startswith(("course:", "category:")) and re.search(p, norm(d.name))
                for k, _, p in DISHES)
+
+
+def _first_word(name: str) -> str:
+    return (re.findall(r"[а-яa-z]+", norm(name)) or [""])[0]
+
+
+def same_kind(new: dict, old: dict) -> bool:
+    """«Маргарита» вместо выбранной пиццы пепперони: то же основное блюдо (первое слово названия), другой вариант.
+    Тогда новое блюдо заменяет старое, а не добавляется к нему."""
+    def dishes(item):
+        ids = [item.get("id") or item.get("pending")] if item.get("id") or item.get("pending") else item.get("exact")
+        return [menu.get(i) for i in ids if menu.get(i)] if ids else matches(item)
+    olds = [d for d in dishes(old) if d.course in menu.MAIN]
+    news = dishes(new)
+    if not olds or not news or {d.id for d in news} & {d.id for d in olds} == {d.id for d in news}:
+        return False
+    return bool({_first_word(d.name) for d in olds} & {_first_word(d.name) for d in news if d.course in menu.MAIN})
 
 
 def is_generic(item: dict) -> bool:

@@ -65,6 +65,9 @@ class DialogState:
     from_menu: bool = False             # корзина пришла с сайта-меню («Заказ из меню, …»)
     set_step: str | None = None         # кнопки под набором: None → «Подходит/Поменять», "method", "change"
     cancel_pending: int | None = None   # спросили «Точно отменить заказ №…?», ждём ответа
+    addr_offer: dict | None = None      # спросили «На прошлый адрес: …?»: {"address", "zone", "extra"}
+    address_extra: str | None = None    # для курьера: квартира, подъезд, этаж, домофон; "" — гость пропустил
+    extra_pending: bool = False         # спросили «Квартира, подъезд, этаж, домофон?», ждём ответа
 
     def to_dict(self) -> dict:
         return asdict(self)

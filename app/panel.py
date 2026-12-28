@@ -221,6 +221,7 @@ def card(row: dict) -> dict | None:
         "needs_fee": row["status"] == orders.NEW and delivery and not order.get("delivery_free"),
         "items": items, "groups": groups,
         "address": order.get("address") if delivery else None,
+        "courier": order.get("address_extra") if delivery else None,
         "zone": ("по городу" if order.get("zone") == CITY else "за город") if delivery and order.get("zone") else None,
         "branch": None if delivery else order.get("branch"),
         "people": order.get("people"),

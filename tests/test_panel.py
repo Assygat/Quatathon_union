@@ -53,6 +53,7 @@ def delivery_order(user="guest", pay="картой", channel="test") -> int:
     g("доставка")
     g("нет")
     g(f"по городу, ул. Тестовая 5, как можно скорее, {pay}")
+    g("пропустить")                       # «Для курьера: квартира, подъезд, этаж, домофон?»
     g("да")
     assert g.state.status == "done"
     return g.state.order_id

@@ -148,6 +148,8 @@ def test_payment_is_never_asked():
     g = Guest()
     g(CASE)
     r = g("доставка")
+    if "Добавить " in r:
+        r = g("нет")                     # допродажа отдельным сообщением, потом адрес
     assert "наличные" not in r and "Оплата картой (имитация)." in r
     assert not {"Наличные", "Карта"} & set(g.labels)
 

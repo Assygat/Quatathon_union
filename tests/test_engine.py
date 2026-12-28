@@ -73,6 +73,8 @@ def test_case_dialog_full_path(caplog):
     assert chat.state.time is not None                   # время уже понято, второй раз не спрашиваем
 
     r = chat("ул. Абая 10, по городу, наличные, да")
+    assert "Добавил Картофель фри" in r and "Для курьера: квартира, подъезд, этаж, домофон?" in r
+    r = chat("пропустить")
     assert "Адрес верный?" in r
     assert totals_in(r) == [before + 1190] == [chat.total()]
     assert "Доставка: по городу, бесплатно" in r and "Время: сегодня в 19:00" in r
@@ -204,7 +206,8 @@ def test_change_people_budget_restaurant_mid_order_keeps_details():
     chat("азиатское, нас двое, до 7000")
     chat("доставка")
     chat("ул. Абая 10, по городу, к 19:00, картой, нет")
-    assert chat.state.status == "confirm"
+    chat("частный дом")
+    assert chat.state.status == "confirm" and chat.state.address_extra == "частный дом"
 
     r = chat("нас трое")
     assert chat.state.people == 3 and "На троих" in r
@@ -332,7 +335,9 @@ def test_nurcity_address_asks_zone():
     r = chat("Нурсити 12, к 19:00, наличные, нет")
     assert chat.state.zone is None and "за городом?" in r
     r = chat("2")
-    assert chat.state.zone == "suburb" and "за город" in r and "от 600 ₸" in r
+    assert chat.state.zone == "suburb" and "Для курьера" in r
+    r = chat("пропустить")
+    assert "за город" in r and "от 600 ₸" in r
 
 
 def test_zarechnaya_street_is_not_guessed():
@@ -350,7 +355,9 @@ def test_address_words_do_not_change_order():
     assert chat.state.cuisine == "asian" and chat.state.address == "ул. Восточная 5"
     assert "Обновил" not in r and "Добавить " in r      # набор не пересобран, осталась одна допродажа
     r = chat("нет")
-    assert "Адрес верный?" in r
+    assert "Для курьера" in r
+    r = chat("кв 7, этаж 2")
+    assert "Адрес верный?" in r and "Для курьера: кв 7, этаж 2" in r
 
 
 def test_new_order_after_done():

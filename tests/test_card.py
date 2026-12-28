@@ -181,16 +181,22 @@ def test_final_order_lines_and_change_address():
     g(CASE)
     g("доставка")
     r = g("ул. Абая 10, по городу, к 19:00, наличные, нет")
+    assert r.text.splitlines() == ["Оплата только картой (имитация): наличные курьер не принимает.",
+                                   "Для курьера: квартира, подъезд, этаж, домофон?"]
+    assert [label for label, _ in r.options] == ["Частный дом", "Пропустить"]
+    r = g("кв 12, подъезд 2")
     lines = r.text.splitlines()
     assert "Доставка: по городу, от 600 ₸, точную цену назовёт оператор" in lines
     assert "Адрес: ул. Абая 10" in lines and "Время: сегодня в 19:00" in lines and "Оплата: карта (имитация)" in lines
-    assert lines[0] == "Оплата только картой (имитация): наличные курьер не принимает."
+    assert "Для курьера: кв 12, подъезд 2" in lines
     assert lines[-1] == "Адрес верный?"
     assert [label for label, _ in r.options] == ["Всё верно", "Изменить адрес", "Изменить заказ"]
     r = g("изменить адрес")
     assert g.state.address is None and "новый адрес" in r.text
     r = g("ул. Сатпаева 7, по городу")
-    assert "Адрес: ул. Сатпаева 7" in r.text and r.text.endswith("Адрес верный?")
+    assert "Для курьера" in r.text                 # новый адрес: квартиру спрашиваем заново
+    r = g("пропустить")
+    assert "Адрес: ул. Сатпаева 7" in r.text and r.text.endswith("Адрес верный?") and "Для курьера:" not in r.text
     r = g("да")
     assert g.state.status == "done" and "*Заказ №0001*" in r.text and "Адрес: ул. Сатпаева 7" in r.text
 

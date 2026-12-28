@@ -141,6 +141,14 @@ def save_order(user_id: str, total: int, payload: dict) -> int:
         return cur.lastrowid
 
 
+def user_orders(user_id: str, limit: int = 20) -> list[tuple[int, dict]]:
+    """Заказы этого гостя, новые первыми: прошлый адрес и «повтори прошлый заказ». «Забудь меня» их удаляет."""
+    with _connect() as con:
+        rows = con.execute("SELECT id, payload FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                           (user_id, limit)).fetchall()
+    return [(oid, json.loads(payload)) for oid, payload in rows]
+
+
 def get_order(order_id: int) -> dict | None:
     with _connect() as con:
         row = con.execute("SELECT total, payload FROM orders WHERE id = ?", (order_id,)).fetchone()
