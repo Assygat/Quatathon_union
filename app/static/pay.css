@@ -1,31 +1,25 @@
-/* Имитация оплаты: стиль проекта (Onest, бирюзовый, оранжевый только для главной кнопки). Цветов банков нет. */
-@font-face {
-  font-family: "Onest";
-  src: url("/chat/static/onest.ttf") format("truetype");
-  font-weight: 100 900;
-  font-display: swap;
-}
+/* Имитация оплаты в оформлении /brand/tokens.css (CLAUDE.md 7.10): солнце, нори, лак, сливочный, снег; Playfair и Onest.
+   Цветов и названий банков нет. tokens.css подключён в pay.html раньше этого файла. */
 :root {
-  --teal: #0B4F5C; --teal-line: #C9E1E4; --orange: #FF8A3D; --orange-dark: #E8711F; --ink: #10262B; --muted: #4F656B;
-  --paper: #FFFFFF; --bg: #F2F5F5; --line: #D5E0E2; --warn-soft: #FFF4E5; --warn-ink: #7A4100;
-  --danger: #B3261E; --danger-soft: #FDECEA; --ok: #1E6B3A; --ok-soft: #E6F4EA; --radius: 16px;
+  --paper: #FFFFFF; --bg: var(--snow); --warn-soft: var(--butter); --warn-ink: #A50D26;
+  --danger: #A50D26; --danger-soft: #FBE3E6; --ok: #2F5A12; --ok-soft: #E4EFD6; --radius: 18px;
 }
+
 * { box-sizing: border-box; }
-body { margin: 0; font-family: "Onest", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px; line-height: 1.5;
-       color: var(--ink); background: var(--bg); min-height: 100dvh; }
-:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
-.bar { display: flex; align-items: center; gap: 12px; padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--teal); color: var(--paper); }
-.brand-mark { width: 36px; height: 36px; border-radius: 10px; background: var(--paper); position: relative; flex: none; }
-.brand-mark::after { content: ""; position: absolute; inset: 9px; border-radius: 50%; border: 4px solid var(--teal); }
-.bar-title { margin: 0; font-weight: 700; font-size: 18px; }
-.bar-sub { margin: 0; font-size: 13px; color: var(--teal-line); }
+body { margin: 0; font-family: var(--sans); font-size: 16px; line-height: 1.5;
+       color: var(--nori); background: var(--bg); min-height: 100dvh; }
+:focus-visible { outline: 3px solid var(--lacquer); outline-offset: 2px; }
+.bar { display: flex; align-items: center; gap: 12px; padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--sun); color: var(--nori); }
+.brand-mark { width: 40px; height: 40px; border-radius: 12px; background: url("/brand/img/icon.jpg") center / cover; flex: none; }
+.bar-title { margin: 0; font-family: var(--serif); font-weight: 800; font-size: 24px; letter-spacing: -0.02em; line-height: 1.1; }
+.bar-sub { margin: 0; font-size: 13px; color: var(--nori); opacity: 0.85; }
 .page { max-width: 760px; margin: 0 auto; padding: 16px; }
-.imitation { padding: 16px; border-radius: var(--radius); background: var(--warn-soft); border: 2px dashed var(--orange); text-align: center; }
-.imitation-big { margin: 0; font-size: clamp(24px, 7vw, 36px); font-weight: 900; letter-spacing: 0.04em; color: var(--warn-ink); line-height: 1.15; }
+.imitation { padding: 16px; border-radius: var(--radius); background: var(--warn-soft); border: 2px dashed var(--lacquer); text-align: center; }
+.imitation-big { margin: 0; font-family: var(--serif); font-size: clamp(26px, 7vw, 40px); font-weight: 900; letter-spacing: 0.02em; color: var(--warn-ink); line-height: 1.15; }
 .imitation-small { margin: 6px 0 0; font-size: 17px; font-weight: 600; color: var(--warn-ink); }
 .layout { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; align-items: start; }
-.receipt { background: var(--paper); border-radius: var(--radius); border: 1px solid var(--line); padding: 20px; box-shadow: 0 8px 24px rgba(11, 79, 92, 0.06); }
-.r-title { margin: 0; font-size: 22px; font-weight: 800; }
+.receipt { background: var(--paper); border-radius: var(--radius); border: 1px solid var(--line); padding: 20px; }
+.r-title { margin: 0; font-family: var(--serif); font-size: 28px; font-weight: 800; letter-spacing: -0.01em; font-variant-numeric: lining-nums; }
 .r-rest { margin: 2px 0 0; color: var(--muted); }
 .lines { list-style: none; margin: 16px 0 0; padding: 12px 0 0; border-top: 2px dashed var(--line); }
 .lines li { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 4px 0; }
@@ -35,19 +29,19 @@ body { margin: 0; font-family: "Onest", system-ui, -apple-system, "Segoe UI", Ro
 .total { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 12px; padding-top: 12px;
          border-top: 2px dashed var(--line); }
 .total span { font-size: 17px; font-weight: 600; }
-.total strong { font-size: 30px; font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.pay-btn { width: 100%; min-height: 56px; margin-top: 16px; border: 0; border-radius: 14px; background: var(--orange); color: var(--ink);
-           font: inherit; font-size: 18px; font-weight: 800; cursor: pointer; }
-.pay-btn:hover:not(:disabled) { background: var(--orange-dark); }
+.total strong { font-family: var(--serif); font-size: 34px; font-weight: 800; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; color: var(--lacquer); }
+.pay-btn { width: 100%; min-height: 56px; margin-top: 16px; border: 0; border-radius: 999px; background: var(--nori); color: var(--butter);
+           font: inherit; font-size: 18px; font-weight: 700; cursor: pointer; }
+.pay-btn:hover:not(:disabled) { background: var(--nori-2); }
 .pay-btn:disabled { opacity: 0.6; cursor: wait; }
 .hint { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 14px; }
-.state { margin: 16px 0 0; padding: 14px 16px; border-radius: 12px; font-weight: 700; font-size: 17px; }
+.state { margin: 16px 0 0; padding: 14px 16px; border-radius: 14px; font-weight: 700; font-size: 17px; }
 .state.ok { background: var(--ok-soft); color: var(--ok); }
 .state.bad { background: var(--danger-soft); color: var(--danger); }
 .state p { margin: 4px 0 0; font-weight: 500; font-size: 15px; }
 .loading { margin: 0; color: var(--muted); }
 .qr { display: none; background: var(--paper); border-radius: var(--radius); border: 1px solid var(--line); padding: 16px; text-align: center; }
-.qr h2 { margin: 0 0 8px; font-size: 16px; }
+.qr h2 { margin: 0 0 8px; font-family: var(--serif); font-size: 20px; font-weight: 800; }
 .qr img { display: block; margin: 0 auto; width: 180px; height: 180px; }
 .qr p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
 .foot { margin: 20px 0 0; text-align: center; color: var(--muted); font-size: 13px; }

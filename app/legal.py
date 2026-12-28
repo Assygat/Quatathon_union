@@ -16,13 +16,19 @@ from app.channels.web import ICON_LINKS
 
 router = APIRouter()
 
+# Цвета и шрифты берём из /brand/tokens.css (CLAUDE.md 7.10), здесь только раскладка страницы.
 STYLE = """
-:root{color-scheme:light}*{box-sizing:border-box}
-body{margin:0;background:#eef4f5;color:#10262b;font:17px/1.6 Onest,system-ui,sans-serif}
-header{background:#0b4f5c;color:#fff;padding:28px 20px}header div,main{max-width:720px;margin:0 auto}
-h1{margin:0;font-size:28px;line-height:1.25}header p{margin:6px 0 0;color:#c9e1e4}
-main{padding:20px 20px 56px}h2{font-size:20px;margin:28px 0 6px}ul{padding-left:20px;margin:6px 0}
-li{margin:4px 0}a{color:#0b4f5c}
+:root{color-scheme:light}
+body{background:var(--snow);font-size:17px;line-height:1.6}
+header{background:var(--sun);padding:28px 20px 24px}header div,main{max-width:720px;margin:0 auto}
+.home{display:inline-flex;align-items:center;gap:10px;font-weight:650;margin-bottom:14px}
+.home i{width:36px;height:36px;border-radius:10px;background:url(/brand/img/icon.jpg) center/cover}
+h1{font-family:var(--serif);font-weight:800;font-size:clamp(32px,6vw,44px);line-height:1.1;letter-spacing:-.02em}
+header p{margin:8px 0 0;opacity:.85}
+main{max-width:760px;padding:24px 20px 56px}p{margin:10px 0}
+h2{font-family:var(--serif);font-weight:800;font-size:24px;line-height:1.2;margin:30px 0 8px}
+ul{padding-left:22px;margin:8px 0}li{margin:6px 0}
+main a{text-decoration:underline;text-underline-offset:3px;font-weight:650}
 """
 
 PRIVACY = """
@@ -65,8 +71,9 @@ def _page(title: str, body: str) -> HTMLResponse:
     contact = f"<h2>Почта для связи</h2><p>{html.escape(email)}</p>" if email else ""
     return HTMLResponse(
         f'<!doctype html><html lang="ru"><head><meta charset="utf-8">'
-        f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title>{ICON_LINKS}'
-        f"<style>{STYLE}</style></head><body><header><div><h1>{title}</h1>"
+        f'<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#FFC72E">'
+        f'<title>{title}</title>{ICON_LINKS}<link rel="stylesheet" href="/brand/tokens.css">'
+        f'<style>{STYLE}</style></head><body><header><div><a class="home" href="/"><i aria-hidden="true"></i>MK Family · демо</a><h1>{title}</h1>'
         f"<p>Quatathon Food Guide, демо-версия. Обновлено 28 декабря 2026</p></div></header>"
         f"<main>{body}{contact}</main></body></html>",
         headers={"X-Content-Type-Options": "nosniff"},

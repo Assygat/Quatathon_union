@@ -1,37 +1,26 @@
-/* Тот же стиль, что у чата: бирюзовый и оранжевый, узор-треугольники, шрифт Onest. */
-@font-face {
-  font-family: "Onest";
-  src: url("/chat/static/onest.ttf") format("truetype");
-  font-weight: 100 900;
-  font-display: swap;
+/* Оформление из /brand/tokens.css (CLAUDE.md 7.10), как у чата: солнце, нори, лак, сливочный, снег; Playfair и Onest.
+   tokens.css подключён в menu.html раньше этого файла. */
+:root {
+  --paper: #FFFFFF;
+  --bg: var(--snow);
+  --green: #2F5A12;
+  --red: #A50D26;
+  --radius: 18px;
 }
 
-:root {
-  --teal: #0B4F5C;
-  --teal-soft: #E8F3F4;
-  --orange: #FF8A3D;
-  --ink: #10262B;
-  --muted: #4F656B;
-  --paper: #FFFFFF;
-  --bg: #F2F5F5;
-  --line: #D5E0E2;
-  --green: #1E6B3A;
-  --red: #9B2C1F;
-  --radius: 16px;
-}
 
 * { box-sizing: border-box; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
-  font-family: "Onest", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--sans);
   font-size: 16px;
   line-height: 1.5;
-  color: var(--ink);
+  color: var(--nori);
   background: var(--bg);
 }
 
-.top { background: var(--teal); color: var(--paper); padding-top: env(safe-area-inset-top); }
+.top { background: var(--sun); color: var(--nori); padding-top: env(safe-area-inset-top); }
 .top-inner {
   max-width: 1100px;
   margin: 0 auto;
@@ -41,8 +30,10 @@ body {
   justify-content: space-between;
   gap: 12px;
 }
-.brand h1 { margin: 0; font-size: 20px; font-weight: 700; }
-.brand p { margin: 0; font-size: 13px; color: #C9E1E4; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.logo-mark { flex: none; width: 40px; height: 40px; border-radius: 12px; background: url("/brand/img/icon.jpg") center / cover; }
+.brand h1 { margin: 0; font-family: var(--serif); font-size: 26px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; }
+.brand p { margin: 0; font-size: 13px; color: var(--nori); opacity: 0.85; }
 
 .to-chat {
   display: inline-flex;
@@ -51,26 +42,24 @@ body {
   min-height: 44px;
   padding: 0 16px;
   border-radius: 999px;
-  background: var(--orange);
-  color: var(--ink);
-  font-weight: 700;
+  background: var(--nori);
+  color: var(--butter);
+  font-weight: 650;
   font-size: 15px;
   text-decoration: none;
   transition: background-color 0.2s ease;
 }
-.to-chat:hover { background: #F57A28; }
+.to-chat:hover { background: var(--nori-2); }
 
 .ornament {
   height: 14px;
-  background:
-    linear-gradient(135deg, var(--teal) 50%, transparent 50%) 0 0 / 28px 14px repeat-x,
-    linear-gradient(225deg, var(--teal) 50%, transparent 50%) 0 0 / 28px 14px repeat-x;
-  background-color: var(--orange);
+  background: radial-gradient(circle at 14px 0, var(--sun) 13px, transparent 14px) 0 0 / 28px 14px repeat-x;
+  background-color: var(--bg);
 }
 
 .page { max-width: 1100px; margin: 0 auto; padding: 12px 14px calc(32px + env(safe-area-inset-bottom)); }
 .status { margin: 4px 0 12px; color: var(--muted); font-size: 14px; }
-.section-title { margin: 8px 0; font-size: 17px; }
+.section-title { margin: 8px 0 10px; font-family: var(--serif); font-size: 24px; font-weight: 800; letter-spacing: -0.01em; }
 
 .restaurants {
   display: flex;
@@ -87,13 +76,13 @@ body {
   border: 1.5px solid var(--line);
   border-radius: var(--radius);
   background: var(--paper);
-  color: var(--ink);
+  color: var(--nori);
   font: inherit;
   cursor: pointer;
   transition: border-color 0.2s ease;
 }
-.rest:hover { border-color: var(--teal); }
-.rest[aria-pressed="true"] { border-color: var(--teal); box-shadow: inset 0 0 0 1.5px var(--teal); }
+.rest:hover { border-color: var(--nori); }
+.rest[aria-pressed="true"] { border-color: var(--nori); box-shadow: inset 0 0 0 1.5px var(--nori); background: var(--butter); }
 .rest-name { display: block; font-weight: 700; }
 .rest-cuisine { display: block; font-size: 13px; color: var(--muted); }
 .rest-line { display: block; font-size: 13px; margin-top: 4px; }
@@ -105,8 +94,8 @@ body {
   font-size: 13px;
   font-weight: 600;
 }
-.badge.open { background: #E3F3E8; color: var(--green); }
-.badge.closed { background: #FBE9E6; color: var(--red); }
+.badge.open { background: #E4EFD6; color: var(--green); }
+.badge.closed { background: #FBE3E6; color: var(--red); }
 
 .filters { margin: 14px 0 8px; }
 .search {
@@ -115,12 +104,12 @@ body {
   gap: 8px;
   padding: 0 14px;
   min-height: 48px;
-  border: 1.5px solid var(--line);
-  border-radius: 14px;
+  border: 2px solid var(--nori);
+  border-radius: 999px;
   background: var(--paper);
   color: var(--muted);
 }
-.search:focus-within { border-color: var(--teal); }
+.search:focus-within { border-color: var(--nori); }
 .search input {
   flex: 1;
   min-width: 0;
@@ -128,17 +117,17 @@ body {
   outline: none;
   font: inherit;
   font-size: 16px;
-  color: var(--ink);
+  color: var(--nori);
   background: transparent;
 }
 
-.more { margin-top: 10px; background: var(--paper); border: 1.5px solid var(--line); border-radius: 14px; }
+.more { margin-top: 10px; background: var(--paper); border: 1.5px solid var(--line); border-radius: 18px; }
 .more summary {
   min-height: 44px;
   padding: 10px 14px;
   cursor: pointer;
   font-weight: 600;
-  color: var(--teal);
+  color: var(--nori);
 }
 .grid {
   display: grid;
@@ -154,7 +143,7 @@ body {
   border-radius: 10px;
   font: inherit;
   font-size: 16px;
-  color: var(--ink);
+  color: var(--nori);
   background: var(--paper);
 }
 .allergens { margin: 6px 14px; border: 0; padding: 0; }
@@ -171,18 +160,18 @@ body {
   font-size: 15px;
   cursor: pointer;
 }
-.check input { width: 18px; height: 18px; accent-color: var(--teal); }
+.check input { width: 18px; height: 18px; accent-color: var(--lacquer); }
 .hint { font-size: 13px; color: var(--muted); margin: 8px 0 0; }
 .clear {
   margin: 8px 14px 14px;
   min-height: 44px;
   padding: 0 16px;
-  border: 1.5px solid var(--teal);
+  border: 2px solid var(--nori);
   border-radius: 999px;
   background: transparent;
-  color: var(--teal);
+  color: var(--nori);
   font: inherit;
-  font-weight: 600;
+  font-weight: 650;
   cursor: pointer;
 }
 
@@ -194,50 +183,50 @@ body {
   gap: 6px;
   padding: 14px;
   border: 1px solid var(--line);
-  border-left: 4px solid var(--teal);
-  border-radius: 6px var(--radius) var(--radius) var(--radius);
+  border-top: 4px solid var(--sun);
+  border-radius: var(--radius);
   background: var(--paper);
 }
-.dish h3 { margin: 0; font-size: 17px; line-height: 1.3; }
+.dish h3 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.3; }
 .meta { font-size: 13px; color: var(--muted); }
-.desc { margin: 0; font-size: 14.5px; color: var(--ink); }
+.desc { margin: 0; font-size: 14.5px; color: var(--nori); }
 .note { margin: 0; font-size: 13px; color: var(--muted); font-style: italic; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.tag { padding: 1px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: #FFF1E7; color: #8A3B0A; }
+.tag { padding: 1px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--butter); color: var(--nori); }
 .bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 4px; }
-.price { font-size: 19px; font-weight: 750; white-space: nowrap; }
+.price { font-family: var(--serif); font-size: 22px; font-weight: 800; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
 .order {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
   padding: 0 18px;
   border-radius: 999px;
-  background: var(--teal);
-  color: var(--paper);
-  font-weight: 700;
+  background: var(--nori);
+  color: var(--butter);
+  font-weight: 650;
   text-decoration: none;
   transition: background-color 0.2s ease;
 }
-.order:hover { background: #083B45; }
+.order:hover { background: var(--nori-2); }
 
 .more-btn {
   display: block;
   margin: 16px auto 0;
   min-height: 48px;
   padding: 0 24px;
-  border: 1.5px solid var(--teal);
+  border: 2px solid var(--nori);
   border-radius: 999px;
   background: var(--paper);
-  color: var(--teal);
+  color: var(--nori);
   font: inherit;
-  font-weight: 700;
+  font-weight: 650;
   cursor: pointer;
 }
 .foot { margin-top: 24px; font-size: 13px; color: var(--muted); }
 .ask-guide { margin: 20px 0 0; text-align: center; font-size: 15px; }
-.ask-guide a { color: var(--teal); font-weight: 700; }
+.ask-guide a { color: var(--nori); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 
-:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--lacquer); outline-offset: 2px; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 @media (min-width: 640px) {
@@ -251,6 +240,9 @@ body {
 @media (max-width: 420px) {
   .to-chat span { display: none; }
   .to-chat { width: 44px; padding: 0; justify-content: center; }
+  .brand h1 { font-size: 22px; }
+  .brand p { display: none; }
+  .logo-mark { width: 34px; height: 34px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; scroll-behavior: auto !important; }
@@ -259,15 +251,15 @@ body {
 /* одна белая карточка одной высоты: сверху ресторан (кнопка-фильтр), снизу ссылки на отзывы */
 .rest-card { flex: 0 0 240px; display: flex; flex-direction: column; scroll-snap-align: start; background: var(--paper);
              border: 1.5px solid var(--line); border-radius: var(--radius); transition: border-color 0.2s ease; }
-.rest-card:hover { border-color: var(--teal); }
-.rest-card:has(.rest[aria-pressed="true"]) { border-color: var(--teal); box-shadow: inset 0 0 0 1.5px var(--teal); }
+.rest-card:hover { border-color: var(--nori); }
+.rest-card:has(.rest[aria-pressed="true"]) { border-color: var(--nori); box-shadow: inset 0 0 0 1.5px var(--nori); }
 .rest-card .rest { flex: none; width: 100%; border: 0; background: transparent; box-shadow: none; }
 .rest-reviews { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding: 0 14px 12px; }
 .review-link { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border-radius: 999px;
-               background: var(--paper); border: 1px solid var(--line); color: var(--teal); font-size: 13px; font-weight: 600;
+               background: var(--paper); border: 1px solid var(--line); color: var(--nori); font-size: 13px; font-weight: 600;
                text-decoration: none; }
 .reviews-label { flex-basis: 100%; font-size: 13px; color: var(--muted); }
-.review-link:hover { border-color: var(--teal); }
-.review-link:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+.review-link:hover { border-color: var(--nori); }
+.review-link:focus-visible { outline: 3px solid var(--lacquer); outline-offset: 2px; }
 .rest-card .rest { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; }
 .rest-card .rest .badge { align-self: flex-start; }

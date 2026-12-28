@@ -190,3 +190,35 @@ def test_home_page_is_safe_and_uses_brand():
 def html_escape(s):
     import html
     return html.escape(s)
+
+
+# --- пункт 5: все страницы в одном оформлении (CLAUDE.md 7.10) ----------------------------
+
+STATIC = Path(__file__).resolve().parent.parent / "app" / "static"
+TEAL = ("0B4F5C", "083B45", "E8F3F4", "C9E1E4", "FF8A3D", "--TEAL", "--ORANGE")
+
+
+@pytest.mark.parametrize("page", ["chat", "menu", "table", "pay"])
+def test_pages_use_brand_tokens_and_no_teal(page):
+    html = (STATIC / f"{page}.html").read_text(encoding="utf-8")
+    css = (STATIC / f"{page}.css").read_text(encoding="utf-8")
+    assert html.index("/brand/tokens.css") < html.index(f"{page}.css")   # сначала общие цвета, потом страница
+    assert 'name="theme-color" content="#FFC72E"' in html
+    for word in TEAL:
+        assert word not in (html + css).upper(), (page, word)
+    assert "onest.ttf" not in css                    # шрифты только из tokens.css
+    assert "var(--serif)" in css and "var(--nori)" in css
+
+
+@pytest.mark.parametrize("path", ["/privacy", "/terms"])
+def test_legal_pages_use_brand_tokens_and_no_teal(path):
+    text = client().get(path).text
+    assert "/brand/tokens.css" in text and "var(--serif)" in text
+    for word in TEAL:
+        assert word not in text.upper(), (path, word)
+
+
+def test_brand_files_for_pages_are_served():
+    c = client()
+    assert c.get("/brand/tokens.css").status_code == 200
+    assert c.get("/brand/img/icon.jpg").status_code == 200
