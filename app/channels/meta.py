@@ -74,6 +74,18 @@ def notify(user_id: str, text: str, options) -> bool:
     return deliver(wa_id, engine.Reply(text, options=tuple(options), numbered=bool(options)))
 
 
+_alt_format: set[str] = set()      # хеши номеров, которые Meta приняла только в запасном виде; в памяти
+
+
+def alt_number(to: str) -> str:
+    """Запасная запись номера +7 для списка получателей тестового номера: 77011234567 → 787011234567.
+
+    Кабинет Meta иногда хранит такие номера с восьмёркой после кода страны, тогда ответ на обычный
+    вид получает 131030. На рабочем номере этой ошибки нет, поэтому запасной вид там не включается.
+    """
+    return "78" + to[1:] if len(to) == 11 and to.isdigit() and to.startswith("7") else ""
+
+
 def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
@@ -85,7 +97,7 @@ class MetaChannel:
     def __init__(self, transport: httpx.BaseTransport | None = None):
         self.transport = transport
 
-    def _post(self, to: str, payload: dict) -> bool:
+    def _post(self, to: str, payload: dict, retry: bool = True) -> bool:
         s = settings()
         if not (s.meta_token and s.meta_phone_number_id):
             log.error("META_TOKEN или META_PHONE_NUMBER_ID не заданы в .env: ответ не отправлен")
@@ -93,6 +105,10 @@ class MetaChannel:
         sent_today = storage.count_outgoing()
         if sent_today >= s.daily_warn_at:
             log.warning("Исходящих сообщений за сутки: %d. Следите за лимитом тестового номера.", sent_today)
+        alt = alt_number(to)
+        key = storage.hash_user(to)
+        if retry and alt and key in _alt_format:
+            return self._post(alt, payload, retry=False)
         url = f"{GRAPH}/{s.meta_graph_version}/{s.meta_phone_number_id}/messages"
         body = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to, **payload}
         try:
@@ -106,6 +122,12 @@ class MetaChannel:
                 err = r.json().get("error", {})
             except ValueError:
                 err = {}
+            if err.get("code") == 131030 and retry and alt:
+                log.info("Meta: 131030, пробуем запасную запись номера")
+                if self._post(alt, payload, retry=False):
+                    _alt_format.add(key)
+                    return True
+                return False
             # 131030 — номер не в списке получателей тестового номера, 131047 — прошло больше 24 часов
             log.error("Meta: ошибка %s (код %s): %s", r.status_code, err.get("code"), str(err.get("message", ""))[:200])
             return False

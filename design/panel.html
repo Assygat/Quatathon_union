@@ -1,0 +1,84 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Панель заказов</title><link rel="stylesheet" href="tokens.css"><style>
+html,body{height:100%}
+body{background:var(--sun);display:grid;grid-template-rows:auto auto 1fr;height:100vh;overflow:hidden}
+.top{display:flex;align-items:center;gap:32px;padding:18px 32px 10px}
+.logo{font-size:32px;display:flex;align-items:center;gap:12px}.logo img{width:44px;height:44px;border-radius:12px}
+.top nav{display:flex;gap:26px;margin-left:auto;font-weight:650;font-size:16px}
+.top nav a{padding:10px 0;border-bottom:3px solid transparent}.top nav a.on{border-color:var(--nori)}
+.top select{min-height:44px;padding:0 16px;border-radius:999px;border:2px solid var(--nori);background:transparent;font-weight:650}
+.stages{display:flex;gap:44px;padding:8px 32px 20px;align-items:flex-end;flex-wrap:wrap}
+.stages button{display:flex;align-items:baseline;gap:10px;font-weight:600;font-size:17px;min-height:48px;opacity:.74}
+.stages b{font-family:var(--serif);font-weight:800;font-size:52px;line-height:.9;letter-spacing:-.03em;font-variant-numeric:lining-nums}
+.stages .on{opacity:1}.stages .on b{color:var(--lacquer)}.stages button:hover{opacity:1}
+.work{display:grid;grid-template-columns:340px minmax(420px,1fr) 372px;min-height:0;position:relative}
+.queue{overflow:auto;position:relative;padding:0 0 130px 32px;background:url(img/drift.webp) no-repeat left bottom/900px auto}
+.row{display:grid;grid-template-columns:92px 1fr auto;column-gap:10px;width:100%;text-align:left;padding:15px 20px 15px 18px;border-top:2px solid var(--line);align-items:center}
+.row time{font-family:var(--serif);font-weight:800;font-size:33px;letter-spacing:-.03em;font-variant-numeric:lining-nums;grid-row:span 2}
+.row strong{font-size:16px;font-weight:700}.row span{font-size:14px;grid-column:2}.row i{font-style:normal;font-weight:700;font-size:15px;grid-row:1;grid-column:3}
+.row .wait{color:#A50D26;font-weight:650}
+.row.on{background:var(--snow);border-radius:22px 0 0 22px;border-color:transparent}.row.on+.row{border-color:transparent}
+.row:not(.on):hover{background:rgba(255,253,247,.45);border-radius:22px 0 0 22px}
+.sheet{background:var(--snow);border-radius:28px 0 0 0;display:flex;flex-direction:column;min-height:0}
+.body{overflow:auto;padding:30px 40px 20px;flex:1}
+.head{display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
+.head h1{font-size:62px}.head p{font-size:17px;margin-top:10px;font-weight:550}
+.due{text-align:right;font-weight:600;font-size:15px;color:var(--muted)}.due b{display:block;color:var(--nori);font-family:var(--serif);font-weight:800;font-size:46px;line-height:1;letter-spacing:-.03em;font-variant-numeric:lining-nums}
+.steps{display:flex;list-style:none;margin:26px 0 6px}
+.steps li{flex:1;font-size:14px;font-weight:600;color:var(--muted);padding-top:14px;border-top:4px solid #E9DFC3;position:relative}
+.steps .done{border-color:var(--nori);color:var(--nori)}.steps .now{border-color:var(--sun-deep);color:var(--nori)}
+.steps .now::before{content:"";position:absolute;top:-11px;left:0;width:18px;height:18px;border-radius:50%;background:var(--sun);border:4px solid var(--nori)}
+.alert{background:var(--lacquer);color:#fff;border-radius:16px;padding:14px 20px;font-weight:700;font-size:18px;margin-top:20px}
+.alert small{display:block;font-weight:500;font-size:14px;margin-top:2px}
+.items{margin-top:20px}.items div{display:flex;justify-content:space-between;gap:20px;padding:13px 0;font-size:18px;font-weight:550;border-bottom:1.5px solid var(--line)}
+.items span b{color:var(--lacquer);margin-left:8px}
+.sum{display:flex;justify-content:space-between;align-items:baseline;padding:18px 0 4px;font-size:18px;font-weight:650}.sum b{font-family:var(--serif);font-weight:800;font-size:44px;letter-spacing:-.03em;font-variant-numeric:lining-nums}
+.facts{display:grid;grid-template-columns:auto 1fr;gap:8px 24px;margin-top:14px;font-size:16px}.facts dt{color:var(--muted)}.facts dd{font-weight:600}
+.act .pill:not(.go){padding:0 20px}.act{display:flex;gap:10px;padding:16px 40px 20px;flex-wrap:wrap;border-top:1.5px solid var(--line);align-items:center}
+.act .go{flex:1;min-width:200px;min-height:58px;font-size:18px}
+.fee{display:flex;justify-content:space-between;align-items:center;padding:9px 0;font-weight:550;font-size:18px;border-bottom:1.5px solid var(--line)}.fee input{text-align:right;width:104px;min-height:50px;border-radius:14px;border:2px solid var(--nori);padding:0 14px;background:#fff;font-weight:700}
+.talk{background:var(--nori);color:var(--butter);display:flex;flex-direction:column;min-height:0}
+.talk header{padding:30px 26px 16px}.talk h2{font-size:32px}.talk h2 em{color:var(--sun)}
+.talk header p{font-size:14px;margin-top:10px;color:#C6D3C9;line-height:1.45}
+.log{flex:1;overflow:auto;padding:6px 26px 12px;display:flex;flex-direction:column;gap:10px}
+.log p{max-width:86%;padding:11px 15px;border-radius:18px;font-size:15px;line-height:1.4}
+.g{background:var(--nori-2);align-self:flex-start;border-bottom-left-radius:4px!important}.b{background:var(--butter);color:var(--nori);align-self:flex-end;border-bottom-right-radius:4px!important}.o{background:var(--sun);color:var(--nori);align-self:flex-end;border-bottom-right-radius:4px!important}
+.log small{font-size:12.5px;color:#AEBFB4;align-self:flex-end}
+.quick{display:flex;gap:8px;padding:8px 26px;flex-wrap:wrap}.quick button{border:1.5px solid #6C857A;border-radius:999px;padding:0 14px;min-height:38px;font-size:14px;font-weight:550}.quick button:hover{background:var(--nori-2)}
+.say{display:flex;gap:8px;padding:10px 26px 22px}.say input{flex:1;min-width:0;min-height:50px;border-radius:999px;border:0;padding:0 20px;background:var(--butter);color:var(--nori)}.say button{background:var(--sun);color:var(--nori);width:50px;height:50px;border-radius:50%;flex:none;display:grid;place-items:center}
+.row.fresh{animation:in .5s cubic-bezier(.2,1,.3,1)}@keyframes in{from{background:var(--lacquer);color:#fff}}
+@media(max-width:1180px){.work{grid-template-columns:300px 1fr}.talk{display:none}}
+@media(max-width:760px){body{height:auto;overflow:auto;display:block}.top{flex-wrap:wrap;gap:12px 18px;padding:14px 16px 6px}.top nav{margin-left:0}.stages{gap:18px 22px;padding:6px 16px 14px}.stages b{font-size:38px}.stages button{font-size:15px}.work{display:block}.queue{padding:0 0 0 16px;background:none}.sheet{border-radius:28px 28px 0 0;margin-top:14px}.body{padding:24px 18px}.head h1{font-size:46px}.steps li{font-size:12px}.act{padding:14px 18px;position:sticky;bottom:0;background:var(--snow)}.talk{display:flex}}
+</style></head><body>
+<header class="top"><a class="logo serif" href="#"><img src="img/icon.jpg" alt="">MK Family</a><nav><a class="on" href="#">Заказы</a><a href="#">Аналитика</a></nav>
+<select aria-label="Ресторан"><option>Все рестораны</option><option>AFSONA</option><option>Wok Point</option></select><button class="pill line" style="min-height:44px">Выйти</button></header>
+<div class="stages" id="stages"></div>
+<main class="work"><section class="queue" id="queue" aria-label="Очередь"></section><section class="sheet"><div class="body" id="body"></div><div class="act" id="act"></div></section>
+<aside class="talk"><header><h2 class="serif" id="who"></h2><p id="mode"></p></header><div class="log" id="log"></div><div class="quick" id="quick"></div><form class="say" id="say"><input aria-label="Сообщение гостю" placeholder="Написать гостю"><button aria-label="Отправить"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button></form></aside></main>
+<script>
+const O=[
+{n:"0008",s:0,at:"18:50",wait:4,r:"Wok Point",how:"Доставка",addr:"ул. Тестовая, 5, по городу",tel:"5107",p:2,fee:1,items:[["Жареный рис с курицей",1,2790],["Май тай",1,2790],["Лепешка",1,350]],log:[["g","Нас двое, до 7\u00a0000\u00a0₸, азиатское"],["b","Собрал набор в Wok Point на 5\u00a0930\u00a0₸"],["g","Да, всё верно"],["b","Заказ №0008 передан оператору"]]},
+{n:"0007",s:0,at:"19:05",wait:2,r:"Taksim Fast Food",how:"Самовывоз",addr:"ТРЦ Keruen City, 3 этаж",tel:"2280",p:2,al:"орехи",items:[["Изгара кофте",1,3490],["Пицца «Roma»",1,3690],["Салат чобан",1,1690]],log:[["g","У меня аллергия на орехи"],["b","Учёл. Полный состав уточнит оператор"],["g","Есть ли орехи в соусе?"]]},
+{n:"0006",s:0,at:"21:00",wait:1,pre:1,r:"Sarqyt",how:"Доставка",addr:"ул. Вымышленная, 7, по городу",tel:"9914",p:4,items:[["Сорпа из баранины",1,3990],["Сорпа синир с бидай",1,3690],["Тушпара с куртом",1,3290],["Шипа дам",1,4490],["Салат «Баянауыл»",1,3290]],log:[["g","Нас четверо, хотим казахскую кухню к 21:00"],["b","Заказ №0006 передан оператору"]]},
+{n:"0005",s:2,at:"18:40",r:"AFSONA",how:"Доставка",addr:"ул. Тестовая, 12, по городу",tel:"3371",p:3,items:[["Шашлык по-намангански",1,3090],["Манты «Афсона»",1,2990],["Мясные шарики с рисом",1,3490],["Салат «Санат»",1,1890]],log:[["b","Заказ №0005 готовится. Будет к 18:40"]]},
+{n:"0004",s:3,at:"18:25",r:"Wok Point",how:"Доставка",addr:"ул. Примерная, 3, по городу",tel:"6052",p:2,items:[["Краб-крем ролл",2,1790],["Лепешка",1,350]],log:[["b","Заказ №0004 в пути: курьер везёт его вам"]]}];
+const T=["Новые","Ждут оплату","Готовятся","В пути","Готово"],STEP=["Новый","Принят","Готовится","В пути","Выполнен"],GO=["Принять заказ","Отметить оплату","Передать курьеру","Заказ доставлен",""];
+let tab=0,cur=O[0],op=false;const $=i=>document.getElementById(i),m=x=>x.toLocaleString("ru-RU").replace(/\s/g,"\u00a0")+"\u00a0₸",sum=o=>o.items.reduce((a,i)=>a+i[1]*i[2],0);
+function draw(){
+$("stages").innerHTML=T.map((t,i)=>`<button class="${i==tab?"on":""}" data-t="${i}"><b>${O.filter(o=>o.s==i).length}</b>${t}</button>`).join("");
+const L=O.filter(o=>o.s==tab);$("queue").innerHTML=L.map(o=>`<button class="row ${o==cur?"on":""}" data-n="${o.n}"><time>${o.at}</time><strong>${o.r}</strong><i class="num">${m(sum(o))}</i><span class="${o.wait?"wait":""}">${o.pre?"Предзаказ, ":""}${o.wait?"ждёт "+o.wait+" мин":o.how}</span></button>`).join("")||`<p style="padding:20px 18px;font-weight:600;font-size:16px;line-height:1.45">Здесь пусто. Заказ появится, когда дойдёт до этого шага.</p>`;
+const o=cur;$("body").innerHTML=`<div class="head"><div><h1 class="serif num">№${o.n}</h1><p>${o.r}, ${o.how.toLowerCase()}</p></div><div class="due">${o.how=="Доставка"?"Доставить к":"Выдать к"}<b>${o.at}</b></div></div>
+<ol class="steps">${STEP.map((t,i)=>i==3&&o.how!="Доставка"?"К выдаче":t).map((t,i)=>`<li class="${i<o.s?"done":i==o.s?"now":""}">${t}</li>`).join("")}</ol>
+${o.al?`<div class="alert">Аллергия: ${o.al}<small>Проверьте состав на кухне до того, как принять заказ</small></div>`:""}
+<div class="items">${o.items.map(i=>`<div><span>${i[0]}${i[1]>1?`<b>×${i[1]}</b>`:""}</span><span class="num">${m(i[1]*i[2])}</span></div>`).join("")}</div>
+${o.fee?`<label class="fee">Цена доставки, ₸<input id="fee" inputmode="numeric" value="${o.price||800}" ${o.s?"disabled":""}></label>`:""}
+<div class="sum"><span>Итого</span><b id="tot">${m(sum(o)+(o.fee?o.price||800:0))}</b></div>
+<dl class="facts"><dt>${o.how=="Доставка"?"Адрес":"Филиал"}</dt><dd>${o.addr}</dd><dt>Гостей</dt><dd>${o.p}</dd><dt>Оплата</dt><dd>Карта (имитация)</dd></dl>`;
+$("act").innerHTML=(o.s<4?`<button class="pill dark go" id="go">${o.s==2&&o.how!="Доставка"?"Готов к выдаче":GO[o.s]}</button>`:"")+`<button class="pill line">Посмотреть чек</button>`+(o.s<2?`<button class="pill" style="color:#A50D26" >Отклонить</button>`:"");
+$("who").innerHTML=`Гость <em class="num">•• ${o.tel.slice(0,2)} ${o.tel.slice(2)}</em>`;$("mode").textContent=op?"Отвечаете вы. Бот молчит, пока вы не вернёте ему разговор.":"Сейчас отвечает бот. Напишите, и разговор перейдёт к вам.";
+$("log").innerHTML=o.log.map(l=>`<p class="${l[0]}">${l[1]}</p>`).join("");$("quick").innerHTML=(op?["Вернуть боту"]:[]).concat(["Отправить чек","Уточняем состав","Задержимся на 10 минут"]).map(q=>`<button>${q}</button>`).join("");$("log").scrollTop=1e5}
+document.addEventListener("click",e=>{const t=e.target.closest("[data-t]"),r=e.target.closest("[data-n]");if(t){tab=+t.dataset.t;cur=O.find(o=>o.s==tab)||cur;op=false;draw()}if(r){cur=O.find(o=>o.n==r.dataset.n);op=false;draw()}
+if(e.target.id=="go"){cur.s+=1;cur.wait=0;cur=O.find(o=>o.s==tab)||cur;draw()}
+const q=e.target.closest(".quick button");if(q){if(q.textContent=="Вернуть боту")op=false;else{op=true;cur.log.push(["o",q.textContent=="Отправить чек"?"Отправил вам чек картинкой":q.textContent])}draw()}});
+document.addEventListener("input",e=>{if(e.target.id=="fee"){cur.price=+e.target.value.replace(/\D/g,"")||0;$("tot").textContent=m(sum(cur)+cur.price)}});
+$("say").onsubmit=e=>{e.preventDefault();const i=e.target.querySelector("input");if(!i.value.trim())return;op=true;const d=document.createElement("i");d.textContent=i.value;cur.log.push(["o",d.innerHTML]);i.value="";draw()};draw();
+</script></body></html>

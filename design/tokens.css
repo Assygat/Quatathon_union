@@ -1,0 +1,28 @@
+@font-face{font-family:"Playfair";src:url(fonts/playfair-cyrillic-standard-normal.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:normal;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:"Playfair";src:url(fonts/playfair-cyrillic-standard-italic.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:italic;font-display:swap;unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}
+@font-face{font-family:"Playfair";src:url(fonts/playfair-cyrillic-ext-standard-normal.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:normal;font-display:swap;unicode-range:U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F}
+@font-face{font-family:"Playfair";src:url(fonts/playfair-cyrillic-ext-standard-italic.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:italic;font-display:swap;unicode-range:U+0460-052F,U+1C80-1C8A,U+20B4,U+2DE0-2DFF,U+A640-A69F,U+FE2E-FE2F}
+@font-face{font-family:"Playfair";src:url(fonts/playfair-latin-standard-normal.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:normal;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Playfair";src:url(fonts/playfair-latin-standard-italic.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:italic;font-display:swap;unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+@font-face{font-family:"Playfair";src:url(fonts/playfair-latin-ext-standard-normal.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:normal;font-display:swap;unicode-range:U+20B8}
+@font-face{font-family:"Playfair";src:url(fonts/playfair-latin-ext-standard-italic.woff2) format("woff2");font-weight:300 900;font-stretch:87.5% 112.5%;font-style:italic;font-display:swap;unicode-range:U+20B8}
+@font-face{font-family:"Onest";src:url(fonts/Onest.ttf);font-weight:100 900;font-display:swap}
+/* Цвета взяты с иконки: солнце, нори, лак палочек, лосось, авокадо, снег */
+:root{
+  --sun:#FFC72E; --sun-deep:#F7AE12; --butter:#FFF3CC; --snow:#FFFDF7;
+  --nori:#12302A; --nori-2:#1E443B; --lacquer:#C8102E; --salmon:#FF6A3D; --avocado:#4F7D22;
+  --muted:#5D6B62; --line:rgba(18,48,42,.18);
+  --serif:"Playfair",Georgia,serif; --sans:"Onest",system-ui,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:var(--sans);color:var(--nori);-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none}
+a{color:inherit;text-decoration:none}
+.serif{font-family:var(--serif);font-weight:800;letter-spacing:-.022em;line-height:.95;font-optical-sizing:auto}
+.serif em{font-style:italic;font-weight:700;color:var(--lacquer)}
+.num{font-variant-numeric:lining-nums tabular-nums}
+.pill{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 24px;border-radius:999px;font-weight:650;font-size:16px;white-space:nowrap}
+.pill.dark{background:var(--nori);color:var(--butter)}.pill.dark:hover{background:var(--nori-2)}
+.pill.line{box-shadow:inset 0 0 0 2px var(--nori)}.pill.line:hover{background:var(--nori);color:var(--butter)}
+:focus-visible{outline:3px solid var(--lacquer);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

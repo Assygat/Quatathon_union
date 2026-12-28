@@ -242,3 +242,55 @@ def test_server_starts_without_twilio_and_meta_keys(monkeypatch, tmp_path):
     with TestClient(app) as c:
         assert c.get("/health").json() == {"status": "ok"}
         assert c.post("/twilio/whatsapp", data={"MessageSid": "SM1", "Body": "привет"}).status_code == 503
+
+
+# --- запасная запись номера +7 (alt_number): кабинет Meta иногда хранит номер с восьмёркой -----------
+
+def test_alt_number_only_for_kazakh_numbers():
+    assert meta.alt_number("77011234567") == "787011234567"
+    assert meta.alt_number("787011234567") == ""            # уже запасной вид: дальше не меняем
+    assert meta.alt_number("14155238886") == ""             # не +7
+    assert meta.alt_number("7701123456") == ""              # короткий
+    assert meta.alt_number("7701123456x") == ""
+
+
+class ByNumber:
+    """Meta принимает только номера из allowed, остальным 131030."""
+
+    def __init__(self, allowed):
+        self.allowed, self.to = set(allowed), []
+
+    def handler(self, request):
+        to = json.loads(request.content)["to"]
+        self.to.append(to)
+        if to in self.allowed:
+            return httpx.Response(200, json={"messages": [{"id": "wamid.out"}]})
+        return httpx.Response(400, json={"error": {"code": 131030, "message": "not in allowed list"}})
+
+
+def test_131030_retries_alt_number_and_remembers_it(monkeypatch, fake):
+    monkeypatch.setattr(meta, "_alt_format", set())
+    m = ByNumber({"787011234567"})
+    monkeypatch.setattr(meta, "channel", meta.MetaChannel(transport=httpx.MockTransport(m.handler)))
+    assert meta.channel.send_text("77011234567", "привет") is True
+    assert m.to == ["77011234567", "787011234567"]
+    assert meta.channel.send_text("77011234567", "ещё") is True
+    assert m.to[2:] == ["787011234567"]                      # второй раз сразу в запасном виде
+    assert "77011234567" not in str(meta._alt_format)       # в памяти только хеш номера
+
+
+def test_alt_number_failure_is_one_retry_only(monkeypatch, fake):
+    monkeypatch.setattr(meta, "_alt_format", set())
+    m = ByNumber(set())
+    monkeypatch.setattr(meta, "channel", meta.MetaChannel(transport=httpx.MockTransport(m.handler)))
+    assert meta.channel.send_text("77011234567", "привет") is False
+    assert m.to == ["77011234567", "787011234567"]
+    assert meta._alt_format == set()
+
+
+def test_no_retry_for_other_countries(monkeypatch, fake):
+    monkeypatch.setattr(meta, "_alt_format", set())
+    m = ByNumber(set())
+    monkeypatch.setattr(meta, "channel", meta.MetaChannel(transport=httpx.MockTransport(m.handler)))
+    assert meta.channel.send_text("14155238886", "hi") is False
+    assert m.to == ["14155238886"]

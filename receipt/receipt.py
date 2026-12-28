@@ -4,9 +4,12 @@
 Нужен только Pillow:  pip install pillow
 Пример:               python receipt.py
 """
+import math
+import random
 import sys
+from functools import lru_cache
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:                 # чтобы работал и запуск «python receipt.py»
@@ -14,10 +17,16 @@ if str(ROOT) not in sys.path:                 # чтобы работал и з�
 from app.delivery import is_free              # пороги бесплатной доставки живут только в delivery.py
 
 FONT = Path(__file__).parent / "fonts" / "Onest.ttf"
+ICON = Path(__file__).parent / "icon.jpg"      # уменьшенная docs/app-icon.png
 W, M, PAD = 1080, 48, 60                      # ширина, поле вокруг чека, отступ внутри
 L, R = M + PAD, W - M - PAD                   # левый и правый край текста
-BG, PAPER, INK = "#0B4F5C", "#FFFFFF", "#10262B"
-MUTED, LINE, ACCENT, SOFT = "#5B7076", "#D5E0E2", "#FF8A3D", "#E8F3F4"
+# цвета иконки: солнечный фон, тёмно-зелёный нори, красный лак палочек, снег
+BG, PAPER, INK = "#12302A", "#FFFFFF", "#142520"
+SUN_TOP, SUN_BOTTOM, YELLOW, RED = "#FFD23C", "#FF9A14", "#FFD23C", "#C8102E"
+MUTED, LINE, SOFT = "#5E6B66", "#E6DCC8", "#FFF4D6"
+SNOW, SHADE = "#FFFFFF", "#F3E3CF"
+TOP = 250                                     # высота шапки с иконкой над листом
+DRIFT = 150                                   # место под сугроб внизу
 
 T = {
     "ru": dict(title="Ваш заказ", order="Заказ", delivery="Доставка", pickup="Самовывоз",
@@ -73,17 +82,82 @@ def wrap(d, text, f, width):
     return out
 
 
-def _paint(order, height):
+def _rgb(c):
+    return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def _flake(d, x, y, r, turn):
+    """Шестиконечная снежинка с веточками."""
+    w = max(2, round(r / 9))
+    for k in range(6):
+        a = turn + k * math.pi / 3
+        at = lambda dist, side=0.0: (x + dist * math.cos(a) - side * math.sin(a), y + dist * math.sin(a) + side * math.cos(a))
+        d.line((x, y, *at(r)), fill=SNOW, width=w)
+        for dist, ln in ((.45, .3), (.7, .22)):
+            for s in (1, -1):
+                d.line((*at(r * dist), *at(r * (dist + ln * .7), s * r * ln)), fill=SNOW, width=w)
+
+
+@lru_cache(maxsize=2)
+def _icon(size=170):
+    k = 4
+    mask = Image.new("L", (size * k, size * k), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size * k - 1, size * k - 1), 40 * k, fill=255)
+    return Image.open(ICON).convert("RGB").resize((size, size), Image.LANCZOS), mask.resize((size, size), Image.LANCZOS)
+
+
+def _background(height):
+    """Солнечный фон со снегопадом и сугробом. Рисунок одинаковый у всех чеков одной высоты."""
+    a, b = _rgb(SUN_TOP), _rgb(SUN_BOTTOM)
+    strip = Image.new("RGB", (1, height))
+    strip.putdata([tuple(round(p + (q - p) * y / max(1, height - 1)) for p, q in zip(a, b)) for y in range(height)])
+    img = strip.resize((W, height))
+    k = 2                                     # снег рисуем вдвое крупнее и уменьшаем: края гладкие
+    mask = Image.new("RGBA", (W * k, height * k), (255, 255, 255, 0))
+    d = ImageDraw.Draw(mask)
+    rnd = random.Random(7)
+    for x, y, r in ((720, 70, 26), (862, 140, 42), (1000, 62, 30), (742, 196, 22), (1012, 208, 24), (52, 180, 20)):
+        _flake(d, x * k, y * k, r * k, rnd.random())
+    for _ in range(26):
+        x, y, r = rnd.uniform(0, W), rnd.uniform(0, TOP), rnd.uniform(3, 6)
+        if L - 10 < x < 690 and 30 < y < 215:       # под названием и номером чисто
+            continue
+        d.ellipse(((x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k), fill=SNOW)
+    for y in range(TOP + 60, height - DRIFT - 60, 130):       # снег по бокам листа
+        for x in (rnd.uniform(14, M - 14), W - rnd.uniform(14, M - 14)):
+            yy, r = y + rnd.uniform(-40, 40), rnd.uniform(4, 8)
+            d.ellipse(((x - r) * k, (yy - r) * k, (x + r) * k, (yy + r) * k), fill=SNOW)
+    return img, mask.resize((W, height), Image.LANCZOS)
+
+
+def _drift(img, height):
+    """Сугроб поверх нижнего края листа."""
+    k = 2
+    shape = Image.new("L", (W * k, DRIFT * k), 0)
+    top = [(x * k, (64 - 30 * math.cos((x - 190) / 172) - 10 * math.sin(x / 95)) * k) for x in range(0, W + 1, 4)]
+    ImageDraw.Draw(shape).polygon([(0, DRIFT * k), *top, (W * k, DRIFT * k)], fill=255)
+    shape = shape.resize((W, DRIFT), Image.LANCZOS)
+    # мягкая тень над сугробом, чтобы белый снег читался на белом листе
+    shadow = shape.filter(ImageFilter.GaussianBlur(14)).point(lambda v: v * 5 // 10)
+    img.paste(Image.new("RGB", (W, DRIFT), "#C99B62"), (0, height - DRIFT - 8), shadow)
+    a, b = _rgb(SNOW), _rgb(SHADE)
+    strip = Image.new("RGB", (1, DRIFT))
+    strip.putdata([tuple(round(p + (q - p) * y / DRIFT) for p, q in zip(a, b)) for y in range(DRIFT)])
+    img.paste(strip.resize((W, DRIFT)), (0, height - DRIFT), shape)
+
+
+def _paint(order, height, final=True):
     t = T[order.get("lang", "ru")]
-    img = Image.new("RGB", (W, height), BG)
+    if final:
+        img, snow = _background(height)
+        img.paste(snow, (0, 0), snow)
+    else:
+        img = Image.new("RGB", (W, height), PAPER)    # черновой проход только меряет высоту
     d = ImageDraw.Draw(img)
-    d.rectangle((M, M, W - M, height - M), fill=PAPER)
-    # узор-треугольники, как на қоржын и коврах
-    n, y0, h = 24, M, 40
-    step = (W - 2 * M) / n
-    for i in range(n):
-        x = M + i * step
-        d.polygon([(x, y0), (x + step, y0), (x + step / 2, y0 + h)], fill=ACCENT if i % 4 == 1 else BG)
+    d.rounded_rectangle((M, TOP, W - M, height + 60), 44, fill=PAPER)
+    d.rounded_rectangle((L, TOP + 20, R, TOP + 28), 4, fill=RED)          # лаковая палочка
+    icon, mask = _icon()
+    img.paste(icon, (L, 40), mask)
 
     def text(x, y, s, size, weight=400, fill=INK, right=False):
         d.text((x, y), s, font=font(size, weight), fill=fill, anchor="ra" if right else "la")
@@ -92,10 +166,9 @@ def _paint(order, height):
         for x in range(L, R, 18):
             d.line((x, y, min(x + 9, R), y), fill=LINE, width=3)
 
-    y = M + h + 48
-    text(L, y, "MK Family", 34, 700, BG)
-    text(R, y, f"{t['order']} №{order['number']}", 34, 500, MUTED, right=True)
-    y += 62
+    text(L + 200, 72, "MK Family", 54, 800, BG)
+    text(L + 200, 142, f"{t['order']} №{order['number']}", 38, 600, BG)
+    y = TOP + 64
     text(L, y, t["title"], 64, 750)
     y += 104
 
@@ -124,9 +197,9 @@ def _paint(order, height):
     box = 160 if paid_delivery else 124
     d.rectangle((M, y, W - M, y + box), fill=BG)
     text(L, y + 36, t["total"], 44, 600, PAPER)
-    text(R, y + 24, money(total), 62, 750, PAPER, right=True)
+    text(R, y + 24, money(total), 62, 750, YELLOW, right=True)
     if paid_delivery:
-        text(R, y + 104, t["no_del"], 28, 400, "#C9E1E4", right=True)
+        text(R, y + 104, t["no_del"], 28, 400, "#D8E4DE", right=True)
     y += box + 40
 
     rows = [(t["delivery"] if order["method"] == "delivery" else t["pickup"], order["time"]),
@@ -151,12 +224,14 @@ def _paint(order, height):
     for ln in t["foot"].split("\n"):
         text(L, y, ln, 28, 400, MUTED); y += 38
     if order.get("demo", True):
-        text(R, y - 76, "ДЕМО", 28, 700, BG, right=True)
-    return img, y + 40 + M
+        text(R, y - 76, "ДЕМО", 28, 700, RED, right=True)
+    if final:
+        _drift(img, height)
+    return img, y + 30 + DRIFT
 
 
 def render(order, path, format=None):
-    _, height = _paint(order, 4000)           # первый проход измеряет высоту
+    _, height = _paint(order, 200, final=False)   # первый проход измеряет высоту
     img, _ = _paint(order, int(height))
     img.save(path, format=format)             # path может быть и файлом в памяти (format="PNG")
     return path
