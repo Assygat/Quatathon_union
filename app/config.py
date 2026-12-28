@@ -35,6 +35,7 @@ class Settings:
     meta_verify_token: str      # любая строка: её же вписать в кабинете Meta при подключении webhook
     meta_graph_version: str
     panel_password: str         # вход в панель менеджера /panel; пусто — панель выключена
+    meta_display_number: str    # номер бота для ссылки wa.me (корзина из /menu?from=wa); пусто — корзина идёт в веб-чат
 
 
 def settings() -> Settings:
@@ -57,4 +58,5 @@ def settings() -> Settings:
         meta_verify_token=env("META_VERIFY_TOKEN", "").strip(),
         meta_graph_version=env("META_GRAPH_VERSION", "v23.0").strip(),
         panel_password=env("PANEL_PASSWORD", "").strip(),
+        meta_display_number="".join(ch for ch in env("META_DISPLAY_NUMBER", "") if ch.isdigit()),
     )

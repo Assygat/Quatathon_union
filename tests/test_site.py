@@ -144,7 +144,7 @@ def test_links_between_chat_and_menu():
 
 def test_order_button_leads_to_chat_with_dish():
     js = client.get("/menu/static/menu.js").text
-    assert '"/chat?dish="' in js
+    assert '"/chat?cart="' in js            # корзина; одно блюдо по ?dish= чат принимает как раньше
     chat_js = client.get("/chat/static/chat.js").text
     assert "/chat/api/dish/" in chat_js
 

@@ -13,13 +13,15 @@
 from __future__ import annotations
 
 import html
+import re
 from datetime import datetime
 from functools import lru_cache
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 
-from app import db, hours, menu, reviews
+from app import db, hours, menu, menu_cart, reviews
+from app.config import settings
 from app.channels.web import CSP, STATIC
 from app.rules import ALLERGEN_WORDS
 from app.templates import money
@@ -156,6 +158,7 @@ def data() -> dict:
         "restaurants": restaurants(at),
         "dishes": list(_dishes()),
         "allergens": ALLERGENS,
+        "wa_number": settings().meta_display_number,   # пусто: «Отправить заказ» ведёт в веб-чат
     }
 
 
@@ -166,3 +169,25 @@ def order_text(dish_id: str) -> dict:
     if d is None:
         raise HTTPException(404, "Блюдо не найдено")
     return {"text": f"Хочу из меню: {d.name}, {d.restaurant} ({d.id})"}
+
+
+def cart_lines(items: str) -> list[tuple[menu.Dish, int]]:
+    """«MK068x1,MK091x2» → блюда из базы. Один ресторан, 1-20 штук, не больше 30 строк."""
+    lines: list[tuple[menu.Dish, int]] = []
+    for part in (items or "").split(",")[:menu_cart.MAX_LINES + 1]:
+        m = re.fullmatch(r"\s*(MK\d{3})x(\d{1,2})\s*", part, re.I)
+        d = menu.get(m.group(1).upper()) if m else None
+        if d is None or not 1 <= int(m.group(2)) <= menu_cart.MAX_QTY:
+            raise HTTPException(400, "Неверная корзина")
+        lines.append((d, int(m.group(2))))
+    if not lines or len(lines) > menu_cart.MAX_LINES or len({d.restaurant for d, _ in lines}) != 1:
+        raise HTTPException(400, "В корзине должны быть блюда одного ресторана")
+    return lines
+
+
+@router.get("/chat/api/cart")
+def cart_text(items: str = "", lang: str = "ru") -> dict:
+    """Текст корзины для чата и WhatsApp строит сервер: названия из базы, цен в тексте нет."""
+    lines = cart_lines(items)
+    return {"text": menu_cart.cart_text(lines, "kk" if lang == "kk" else "ru"),
+            "total": sum(d.price * q for d, q in lines)}

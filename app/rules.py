@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app import delivery, diets, wants
+from app import delivery, diets, menu, menu_cart, wants
 from app.text import has_kz_letters, norm
 
 # --- числа словами ---------------------------------------------------------
@@ -113,6 +113,7 @@ class Parsed:
     illness: bool = False               # «гастрит», «печень» без номера стола: спросим номер
     who: dict = field(default_factory=dict)   # чьё ограничение: {"allergens": "self", "diet": "other"}
     menu_id: str | None = None          # «Хочу из меню: … (MK063)» — кнопка «Заказать» на сайте
+    menu_cart: dict | None = None       # «Заказ из меню, Wok Point: Сомян ×1, …» — корзина с сайта
     items: list[dict] = field(default_factory=list)      # названные блюда с количеством (wants.parse_items)
     remove: list[str] = field(default_factory=list)      # «без плова», «не надо колу»
     intents: set[str] = field(default_factory=set)
@@ -120,7 +121,7 @@ class Parsed:
     @property
     def has_order_info(self) -> bool:
         return any(v is not None for v in (self.budget, self.people, self.cuisine, self.restaurant, self.spicy_ok)) \
-            or bool(self.allergens or self.avoid or self.vegetarian or self.kids or self.dish_words or self.menu_id
+            or bool(self.allergens or self.avoid or self.vegetarian or self.kids or self.dish_words or self.menu_id or self.menu_cart
                     or self.items or self.remove or self.portions)
 
 
@@ -353,11 +354,25 @@ def _intents(t: str) -> set[str]:
         found.add("thanks")
     if re.search(r"\bменю\b|что есть|что у вас есть|не бар", t):
         found.add("menu")
+    # кнопки на приветствие: «Выбрать в меню» и «Подобрать за меня» (и то же своими словами)
+    if re.search(r"выбра\w* (?:сам\w* )?в меню|открой\w* меню|покажи\w* меню|ссылк\w* на меню|"
+                 r"мазирден танда|мазирди аш|мазирди корсет", t):
+        found.add("open_menu")
+    if re.search(r"(?:подбер\w*|выбер\w*|подобра\w*)\s+(?:что-нибудь\s+)?за меня|мен ушин танда", t):
+        found.add("pick_for_me")
     return found
 
 
 def parse(text: str) -> Parsed:
     raw = text or ""
+    cart = menu_cart.parse(raw)
+    if cart is not None:
+        # корзина с сайта: разбираем только блюда этого ресторана, без ИИ и без угадывания
+        p = Parsed(text=raw, lang=cart["lang"], restaurant=cart["restaurant"], menu_cart=cart)
+        p.items = [{"key": None, "also": [], "said": menu.get(ids[0]).name, "words": [], "qty": qty,
+                    "rest": cart["restaurant"], "id": None, "exact": list(ids)} for ids, qty in cart["lines"]]
+        p.dish_words = [i["said"] for i in p.items]
+        return p
     t = norm(raw)
     p = Parsed(text=raw, lang=_lang(raw, t))
     p.time, rest = _time(t)

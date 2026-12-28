@@ -456,7 +456,19 @@
   // Кнопка «Заказать» на сайте-меню ведёт сюда: /chat?dish=MK063.
   // Текст сообщения берём у сервера по id, а не из ссылки.
   function orderFromMenu() {
-    var dish = new URLSearchParams(location.search).get("dish");
+    var params = new URLSearchParams(location.search);
+    var cartItems = params.get("cart");
+    if (cartItems) {
+      // корзина с сайта-меню: /chat?cart=MK068x1,MK091x2; текст с названиями строит сервер
+      window.history.replaceState(null, "", location.pathname);
+      if (!/^(MK\d{3}x\d{1,2})(,MK\d{3}x\d{1,2}){0,29}$/i.test(cartItems)) return;
+      fetch("/chat/api/cart?items=" + encodeURIComponent(cartItems))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) { if (data && data.text) submit(data.text); })
+        .catch(function () { /* корзина не прошла проверку: гость пишет сам */ });
+      return;
+    }
+    var dish = params.get("dish");
     if (!dish) return;
     window.history.replaceState(null, "", location.pathname);
     if (!/^MK\d{3}$/i.test(dish)) return;

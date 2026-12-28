@@ -204,6 +204,17 @@ def _reset(state: DialogState) -> None:
     state.__dict__.update(fresh.__dict__)
 
 
+KEEP_LIMITS = ("allergens", "avoid", "vegetarian", "kids", "diet_table", "diet_unknown", "who", "spicy_ok",
+               "profile", "profile_loaded", "table_code", "ai_tokens", "operator_noted")
+
+
+def _fresh_order(state: DialogState) -> None:
+    """Новая корзина с сайта-меню вместо прежней: заказ с нуля, ограничения гостя остаются."""
+    kept = {k: getattr(state, k) for k in KEEP_LIMITS}
+    _reset(state)
+    state.__dict__.update(kept)
+
+
 # --- разбор адреса, зоны, времени и оплаты ---------------------------------
 
 def _segments(text: str) -> list[str]:
@@ -670,6 +681,8 @@ def _ask_qty(state: DialogState) -> str | None:
 def _reason(state: DialogState, wanted: list[dict], alt, restaurant: str) -> str:
     """Одна фраза: почему этот ресторан."""
     lang, r = state.lang, restaurant
+    if wanted and state.from_menu:
+        return t(lang, "why_menu", restaurant=r)
     if wanted:
         return t(lang, "why_dish", restaurant=r)
     if state.restaurant:
@@ -741,6 +754,9 @@ def _ask(state: DialogState, p: Parsed, at: datetime, notes: list[str]) -> str |
         or state.allergens or state.avoid or state.vegetarian or state.kids or state.diet_table or state.diet_unknown
     if not known:
         if "greeting" in p.intents or state.turns <= 1:
+            # на приветствие без деталей две кнопки: бот подбирает сам или гость выбирает в меню
+            state.once_options = [[t(lang, "btn_pick_for_me"), t(lang, "btn_pick_for_me").lower()],
+                                  [t(lang, "btn_open_menu"), t(lang, "btn_open_menu").lower()]]
             return _join(*notes, t(lang, "start"))
         if "thanks" in p.intents:
             return t(lang, "thanks")
@@ -1437,14 +1453,14 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         order_text = ", ".join(s for s in _segments(text) if s not in address)
     p = rules.parse(order_text)
     whole = rules.parse(text)
-    if whole.menu_id:
+    if whole.menu_id or whole.menu_cart:
         p = whole                      # «Хочу из меню: … (MK063)» — это не адрес, даже в середине заказа
     p.intents = whole.intents          # «скидку 90%» похоже на адрес, но намерение считаем по всему тексту
     # «стол 5 диеты короче» с числом похоже на адрес: стол и болезнь тоже берём из всего текста
     p.diet_table, p.illness, p.who = p.diet_table or whole.diet_table, p.illness or whole.illness, p.who or whole.who
     lang_guess = whole.lang
     spent = 0
-    if p.menu_id is None and llm.wanted(order_text, p, state.status):   # блюдо с сайта: ИИ не нужен
+    if p.menu_id is None and p.menu_cart is None and llm.wanted(order_text, p, state.status):   # блюдо с сайта: ИИ не нужен
         # ИИ только дополняет разбор правил; блюда и деньги дальше считает код
         result = llm.parse(order_text, msg.user_id)
         spent = result.tokens
@@ -1490,6 +1506,10 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         return _open_now(lang, at)
     if "reviews" in p.intents:
         return _reviews(state, p)
+    if "open_menu" in p.intents and not p.has_order_info:
+        return _open_menu(lang)
+    if "pick_for_me" in p.intents and not p.has_order_info and state.status == "new" and not state.want:
+        return t(lang, "ask_budget_people")
 
     shared = _shared_table(state, p, text, at, msg.user_id)
     if shared is not None:
@@ -1503,6 +1523,13 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
             return t(lang, "thanks")
         else:
             return t(lang, "already_done", number=f"{state.order_id:04d}")
+
+    if p.menu_cart is not None and not state.table_groups:
+        if state.status != "new" or state.want or state.cart or state.choosing:
+            _fresh_order(state)         # корзина с сайта заменяет прежний набор
+        state.from_menu = True
+        if not p.items:
+            return t(lang, "menu_cart_empty", restaurant=p.restaurant)
 
     if not state.profile_loaded:
         _load_profile(state, msg.user_id)
@@ -1544,6 +1571,14 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
                        price=money(picked.price)))
     else:
         p.menu_id = None
+    if p.menu_cart is not None and p.menu_cart["unknown"]:
+        # чужие цифры («по 100 ₸», «скидка 90%») не повторяем: сумма только по меню
+        names = [x for x in p.menu_cart["unknown"] if not re.search(r"[\d₸%]", x)]
+        if names:
+            notes.append(t(lang, "menu_cart_unknown", restaurant=p.restaurant,
+                           items=", ".join(f"«{x}»" for x in names[:5])))
+        if len(names) < len(p.menu_cart["unknown"]):
+            notes.append(t(lang, "menu_cart_prices"))
     if len({i["rest"] for i in p.items if i.get("rest")}) > 1:
         p.restaurant = None            # «плов из Afsona и торт из NAN»: ресторан выберем отдельным вопросом
 
@@ -1735,6 +1770,13 @@ def _web_links(*links: dict) -> bool:
         return False
     found.extend(links)
     return True
+
+
+def _open_menu(lang: str) -> str:
+    """«Выбрать в меню»: ссылка на /menu. Из WhatsApp — с ?from=wa, корзина вернётся в WhatsApp."""
+    if _web_links({"kind": "open", "label": t(lang, "btn_menu_link"), "url": "/menu"}):
+        return t(lang, "open_menu_web")
+    return t(lang, "open_menu_wa", link=_link("/menu?from=wa"))
 
 
 def _reviews(state: DialogState, p: Parsed) -> str:

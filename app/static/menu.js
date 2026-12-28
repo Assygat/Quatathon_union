@@ -6,6 +6,12 @@
   var PAGE = 40;
   var $ = function (id) { return document.getElementById(id); };
   var state = { data: null, shown: PAGE, restaurant: "" };
+  var KEY = "mk_menu_cart";
+  var MAX_QTY = 20, MAX_LINES = 30;
+  // корзина одного ресторана: {rest: "Wok Point", items: {MK068: 1}}; цены не храним, берём из данных
+  var cart = { rest: "", items: {} };
+  var byId = {};
+  var fromWa = false;
 
   function money(n) {
     return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0") + "\u00A0₸";
@@ -134,6 +140,7 @@
 
   function card(d) {
     var a = el("article", "dish");
+    a.setAttribute("data-dish", d.id);
     a.appendChild(el("h3", "", d.name));
     var meta = d.restaurant + " · " + d.category;
     if (d.portion) meta += " · " + d.portion;
@@ -148,12 +155,141 @@
     }
     var bottom = el("div", "bottom");
     bottom.appendChild(el("span", "price", money(d.price)));
-    var order = el("a", "order", "Заказать");
-    order.href = "/chat?dish=" + encodeURIComponent(d.id);
-    order.setAttribute("aria-label", "Заказать: " + d.name + ", " + d.restaurant);
-    bottom.appendChild(order);
+    bottom.appendChild(control(d));
     a.appendChild(bottom);
     return a;
+  }
+
+  // «Добавить», а после него «− 1 +»
+  function control(d) {
+    var q = cart.items[d.id] || 0;
+    if (!q) {
+      var add = el("button", "order", "Добавить");
+      add.type = "button";
+      add.setAttribute("aria-label", "Добавить в корзину: " + d.name + ", " + d.restaurant);
+      add.addEventListener("click", function () { addDish(d); });
+      return add;
+    }
+    var box = el("div", "stepper");
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", d.name + ": количество");
+    var minus = el("button", "", "−");
+    minus.type = "button";
+    minus.setAttribute("aria-label", "Убрать одну порцию: " + d.name);
+    minus.addEventListener("click", function () { setQty(d, q - 1, "minus"); });
+    var plus = el("button", "", "+");
+    plus.type = "button";
+    plus.setAttribute("aria-label", "Добавить ещё одну порцию: " + d.name);
+    plus.disabled = q >= MAX_QTY;
+    plus.addEventListener("click", function () { setQty(d, q + 1, "plus"); });
+    box.appendChild(minus);
+    box.appendChild(el("span", "qty", String(q)));
+    box.appendChild(plus);
+    return box;
+  }
+
+  function addDish(d) {
+    if (cart.rest && cart.rest !== d.restaurant && Object.keys(cart.items).length) {
+      askSwap(d);       // один ресторан в корзине: доставка одна, порог бесплатной считаем с общей суммы
+      return;
+    }
+    if (Object.keys(cart.items).length >= MAX_LINES) return;
+    cart.rest = d.restaurant;
+    setQty(d, 1, "plus");
+  }
+
+  function askSwap(d) {
+    var dlg = $("swap");
+    $("swapText").textContent = "В корзине блюда из " + cart.rest + ". В одном заказе блюда одного ресторана. " +
+      "Очистить корзину и добавить «" + d.name + "» из " + d.restaurant + "?";
+    $("swapYes").onclick = function () {
+      dlg.close();
+      cart = { rest: d.restaurant, items: {} };
+      setQty(d, 1, "plus");
+    };
+    $("swapNo").onclick = function () { dlg.close(); };
+    if (dlg.showModal) dlg.showModal();
+    else if (window.confirm($("swapText").textContent)) $("swapYes").onclick();
+  }
+
+  function setQty(d, q, focus) {
+    if (q <= 0) delete cart.items[d.id];
+    else cart.items[d.id] = Math.min(q, MAX_QTY);
+    if (!Object.keys(cart.items).length) cart.rest = "";
+    save();
+    update(false);
+    renderCart();
+    // фокус остаётся на той же кнопке после перерисовки карточек
+    var btn = document.querySelector('[data-dish="' + d.id + '"] ' + (cart.items[d.id] ? (focus === "minus" ? ".stepper button" : ".stepper button:last-child") : "button.order"));
+    if (btn) btn.focus();
+  }
+
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(cart)); } catch (e) { /* приватный режим: корзина живёт до перезагрузки */ }
+  }
+
+  function load() {
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { saved = null; }
+    cart = { rest: "", items: {} };
+    if (!saved || typeof saved.items !== "object" || !saved.items) return;
+    Object.keys(saved.items).forEach(function (id) {
+      var d = byId[id], q = parseInt(saved.items[id], 10);
+      if (!d || !(q > 0) || (cart.rest && d.restaurant !== cart.rest)) return;   // блюда нет в базе: выбрасываем
+      cart.rest = d.restaurant;
+      cart.items[id] = Math.min(q, MAX_QTY);
+    });
+  }
+
+  function lines() {
+    return Object.keys(cart.items).map(function (id) { return [byId[id], cart.items[id]]; });
+  }
+
+  function renderCart() {
+    var list = lines();
+    var bar = $("cartbar");
+    bar.hidden = !list.length;
+    document.body.classList.toggle("has-cart", list.length > 0);
+    if (!list.length) return;
+    var n = 0, sum = 0;
+    list.forEach(function (l) { n += l[1]; sum += l[0].price * l[1]; });
+    $("cartRest").textContent = n + " " + plural(n, "позиция", "позиции", "позиций") + " · " + cart.rest;
+    $("cartSum").textContent = money(sum);
+  }
+
+  function plural(n, one, few, many) {
+    var m10 = n % 10, m100 = n % 100;
+    if (m10 === 1 && m100 !== 11) return one;
+    if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+    return many;
+  }
+
+  // «Отправить заказ»: из WhatsApp (?from=wa) — назад в WhatsApp с готовым текстом, иначе в веб-чат.
+  // Текст строит сервер по id блюд, цены в нём нет: сумму бот посчитает по базе.
+  function send() {
+    var items = lines().map(function (l) { return l[0].id + "x" + l[1]; }).join(",");
+    if (!items) return;
+    var num = state.data.wa_number;
+    if (fromWa && num) {
+      $("cartSend").disabled = true;
+      fetch("/chat/api/cart?items=" + encodeURIComponent(items))
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          $("cartSend").disabled = false;
+          if (!data) return;
+          clearCart();
+          location.href = "https://wa.me/" + num + "?text=" + encodeURIComponent(data.text);
+        })
+        .catch(function () { $("cartSend").disabled = false; });
+      return;
+    }
+    clearCart();
+    location.href = "/chat?cart=" + encodeURIComponent(items);
+  }
+
+  function clearCart() {
+    cart = { rest: "", items: {} };
+    save();
   }
 
   function update(resetPage) {
@@ -174,6 +310,8 @@
     });
     $("restaurant").addEventListener("change", function () { setRestaurant($("restaurant").value); });
     $("more-btn").addEventListener("click", function () { state.shown += PAGE; update(false); });
+    $("cartSend").addEventListener("click", send);
+    $("cartClear").addEventListener("click", function () { clearCart(); update(false); renderCart(); });
     $("clear").addEventListener("click", function () {
       $("q").value = ""; $("min").value = ""; $("max").value = ""; $("spice").value = ""; $("sort").value = "";
       Array.prototype.forEach.call(document.querySelectorAll("#allergens input"), function (i) { i.checked = false; });
@@ -183,7 +321,15 @@
 
   fetch("/menu/api/data").then(function (r) { return r.json(); }).then(function (data) {
     state.data = data;
-    var wanted = new URLSearchParams(location.search).get("restaurant");
+    data.dishes.forEach(function (d) { byId[d.id] = d; });
+    var params = new URLSearchParams(location.search);
+    // пришли по ссылке из WhatsApp: запоминаем на эту вкладку, чтобы фильтры и перезагрузка не сбили
+    try {
+      if (params.get("from") === "wa") sessionStorage.setItem("mk_from_wa", "1");
+      fromWa = sessionStorage.getItem("mk_from_wa") === "1";
+    } catch (e) { fromWa = params.get("from") === "wa"; }
+    load();
+    var wanted = params.get("restaurant");
     if (wanted && data.restaurants.some(function (r) { return r.name === wanted; })) state.restaurant = wanted;
     renderStatus();
     fillSelects();
@@ -192,6 +338,7 @@
     renderRestaurants();
     wire();
     update(true);
+    renderCart();
   }).catch(function () {
     $("status").textContent = "Не удалось загрузить меню. Обновите страницу через минуту.";
   });

@@ -91,6 +91,26 @@
 
     <p class="foot">Названия и цены взяты из базы меню. Фото блюд не показываем. Если продукта нет в описании, это не значит, что его нет в блюде: полный состав уточняет оператор. Заказ проверяет и подтверждает оператор.</p>
   </main>
+
+  <!-- корзина: блюда одного ресторана; сумму считаем по ценам из базы, итог ещё раз посчитает бот -->
+  <div id="cartbar" class="cartbar" role="region" aria-label="Корзина" hidden>
+    <div class="cartbar-inner">
+      <div class="cartbar-info">
+        <span id="cartRest" class="cartbar-rest"></span>
+        <span id="cartSum" class="cartbar-sum" aria-live="polite"></span>
+      </div>
+      <button type="button" id="cartClear" class="cartbar-clear">Очистить</button>
+      <button type="button" id="cartSend" class="cartbar-send">Отправить заказ</button>
+    </div>
+  </div>
+
+  <dialog id="swap" class="ask" aria-labelledby="swapText">
+    <p id="swapText"></p>
+    <div class="ask-row">
+      <button type="button" id="swapYes" class="ask-main">Очистить и добавить</button>
+      <button type="button" id="swapNo" class="ask-alt">Оставить корзину</button>
+    </div>
+  </dialog>
   <script src="/menu/static/menu.js"></script>
 </body>
 </html>

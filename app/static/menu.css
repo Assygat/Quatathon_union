@@ -208,6 +208,44 @@ body {
   transition: background-color 0.2s ease;
 }
 .order:hover { background: var(--nori-2); }
+button.order { border: 0; font: inherit; font-weight: 650; cursor: pointer; }
+
+/* − 1 + : после «Добавить» */
+.stepper { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 999px; background: var(--nori); color: var(--butter); }
+.stepper button { width: 40px; height: 40px; border: 0; border-radius: 999px; background: transparent; color: var(--butter);
+                  font: inherit; font-size: 22px; font-weight: 700; line-height: 1; cursor: pointer; }
+.stepper button:hover { background: var(--nori-2); }
+.stepper .qty { min-width: 26px; text-align: center; font-family: var(--serif); font-size: 19px; font-weight: 800;
+                font-variant-numeric: lining-nums tabular-nums; }
+
+/* полоса корзины снизу */
+body.has-cart .page { padding-bottom: calc(110px + env(safe-area-inset-bottom)); }
+.cartbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; background: var(--nori); color: var(--butter);
+           padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); }
+.cartbar[hidden] { display: none; }
+.cartbar-inner { max-width: 1100px; margin: 0 auto; display: flex; align-items: center; gap: 10px; }
+.cartbar-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.cartbar-rest { font-size: 13px; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cartbar-sum { font-family: var(--serif); font-size: 22px; font-weight: 800; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.cartbar-clear { min-height: 44px; padding: 0 14px; border: 1.5px solid rgba(255, 243, 204, .45); border-radius: 999px;
+                 background: transparent; color: var(--butter); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
+.cartbar-send { min-height: 48px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--sun); color: var(--nori);
+                font: inherit; font-weight: 750; cursor: pointer; white-space: nowrap; }
+.cartbar-send:hover { background: var(--sun-deep); }
+.cartbar-send:disabled { opacity: 0.6; cursor: wait; }
+.cartbar :focus-visible { outline-color: var(--sun); }
+
+.ask { border: 0; border-radius: 22px; padding: 22px 20px; max-width: 420px; width: calc(100% - 32px); color: var(--nori); background: var(--paper); }
+.ask::backdrop { background: rgba(18, 48, 42, .55); }
+.ask p { margin: 0 0 8px; font-size: 16px; line-height: 1.45; }
+.ask-row { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.ask-row button { min-height: 48px; border-radius: 999px; font: inherit; font-weight: 650; cursor: pointer; }
+.ask-main { border: 0; background: var(--nori); color: var(--butter); }
+.ask-alt { border: 2px solid var(--nori); background: var(--paper); color: var(--nori); }
+@media (max-width: 420px) {
+  .cartbar-clear { padding: 0 10px; font-size: 13px; }
+  .cartbar-send { padding: 0 16px; }
+}
 
 .more-btn {
   display: block;
