@@ -3,6 +3,8 @@
 
 import re
 import sys
+import sqlite3
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -151,11 +153,44 @@ def test_table_page_after_order_says_ordered():
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ordered" and "Заказ оформлен" in data["message"]
-    assert data["members"] == [] and "Аня" not in r.text and "орех" not in r.text   # имена и ограничения удалены
+    (anya,) = data["members"]                                   # состав виден: кто что взял и сумма
+    assert anya["name"] == "Аня" and len(anya["items"]) == 1 and anya["sum"] == data["total"] > 0
+    assert "item_id" not in anya["items"][0] and anya["mine"] is False   # убрать уже нечего
+    assert "орех" not in r.text and "аллерг" not in r.text      # ограничения удалены при оформлении
     with pytest.raises(table.TableError):
         table.join(code, "Опоздавший")
     js = (Path(__file__).resolve().parent.parent / "app" / "static" / "table.js").read_text(encoding="utf-8")
-    assert 's.status === "ordered"' in js
+    assert 's.status === "ordered"' in js and 'renderMembers(s, false)' in js
+
+
+def test_ordered_snapshot_is_deleted_with_table(monkeypatch):
+    """Имена в составе живут столько же, сколько стол: через 3 часа удаляются вместе с ним."""
+    g = Guest()
+    code = re.search(r"/table/([\w-]+)\n", g("нас двое, создай общий стол из Wok Point")).group(1)
+    a = table.join(code, "Аня")
+    table.add(code, a["member"], next(d.id for d in menu.all_dishes() if d.restaurant == "Wok Point" and d.course == "основное"))
+    table.finish(code)
+    assert table.view(code)["members"][0]["name"] == "Аня"
+    later = table._now() + table.LIFETIME + timedelta(minutes=1)
+    monkeypatch.setattr(table, "_now", lambda: later)
+    table.create("Wok Point", None, None)                       # любое обращение чистит устаревшие столы
+    with pytest.raises(table.TableError):
+        table.view(code)
+    con = sqlite3.connect(storage.DB)
+    assert con.execute("SELECT COUNT(*) FROM shared_tables WHERE code = ?", (code,)).fetchone()[0] == 0
+    assert "Аня" not in str(con.execute("SELECT * FROM shared_tables").fetchall())
+
+
+def test_old_database_gets_summary_column(tmp_path, monkeypatch):
+    db_file = tmp_path / "old.db"
+    con = sqlite3.connect(db_file)
+    con.execute("CREATE TABLE shared_tables (code TEXT PRIMARY KEY, owner_hash TEXT NOT NULL, owner_user TEXT, "
+                "restaurant TEXT NOT NULL, budget INTEGER, people INTEGER, lang TEXT, status TEXT NOT NULL, "
+                "created_at TEXT, expires_at TEXT)")
+    con.commit(); con.close()
+    monkeypatch.setattr(storage, "DB", db_file)
+    t = table.create("Wok Point", 5000, 2)
+    assert table.view(t.code)["status"] == "open"
 
 
 # --- 6. аллергия: точное название сразу не берём -------------------------------------------

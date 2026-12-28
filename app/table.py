@@ -39,7 +39,8 @@ COURSES = ["основное", "комбо", "на компанию", "суп", 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS shared_tables (
     code TEXT PRIMARY KEY, owner_hash TEXT NOT NULL, owner_user TEXT, restaurant TEXT NOT NULL,
-    budget INTEGER, people INTEGER, lang TEXT, status TEXT NOT NULL, created_at TEXT, expires_at TEXT
+    budget INTEGER, people INTEGER, lang TEXT, status TEXT NOT NULL, created_at TEXT, expires_at TEXT,
+    summary TEXT
 );
 CREATE TABLE IF NOT EXISTS table_members (
     id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, secret_hash TEXT NOT NULL, name TEXT NOT NULL,
@@ -75,6 +76,8 @@ def _db(write: bool = False):
     try:
         con.execute("PRAGMA secure_delete = ON")     # удалённые имена затираются в файле базы, а не остаются в нём
         con.executescript(SCHEMA)
+        if "summary" not in {c[1] for c in con.execute("PRAGMA table_info(shared_tables)")}:
+            con.execute("ALTER TABLE shared_tables ADD COLUMN summary TEXT")   # база до 29.12
         con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield con
@@ -171,7 +174,7 @@ def create(restaurant: str, budget: int | None, people: int | None, owner_user: 
     now = _now()
     with _db(write=True) as con:
         _purge(con)
-        con.execute("INSERT INTO shared_tables VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+        con.execute("INSERT INTO shared_tables VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL)",
                     (code, _hash(key), owner_user, restaurant, budget, people, lang, now.isoformat(),
                      (now + LIFETIME).isoformat()))
     return Created(code, key)
@@ -218,8 +221,12 @@ def view(code: str, member_secret: str | None = None, owner_key: str | None = No
     with _db() as con:
         row = _table(con, code)
         if row["status"] == "ordered":
-            return {"code": code, "status": "ordered", "restaurant": row["restaurant"], "members": [], "total": 0,
-                    "budget": None, "left": None, "owner": False, "me": None,
+            # состав из снимка: имена, блюда и суммы, без ограничений; удаляется вместе со столом через 3 часа
+            snap = json.loads(row["summary"] or "{}")
+            total, budget = snap.get("total", 0), row["budget"]
+            return {"code": code, "status": "ordered", "restaurant": row["restaurant"],
+                    "members": snap.get("members", []), "total": total, "budget": budget,
+                    "left": budget - total if budget is not None else None, "owner": False, "me": None,
                     "message": "Заказ оформлен: организатор передал его в ресторан. Менять уже нечего."}
         me = _member(con, code, member_secret)
         members = con.execute("SELECT * FROM table_members WHERE code = ? ORDER BY id", (code,)).fetchall()
@@ -439,9 +446,23 @@ def groups(code: str) -> list[dict]:
 
 
 def finish(code: str) -> None:
-    """Заказ передан оператору: имена, ограничения и блюда удаляем. Остаётся только отметка «заказ оформлен»
-    (ресторан и срок), чтобы страница стола у гостей написала это, а не «стол не найден»."""
+    """Заказ передан оператору: участников, их секреты и ограничения удаляем. Остаётся отметка «заказ оформлен»
+    и снимок состава (кто что взял и суммы, без ограничений), чтобы гости видели итог, а не «стол не найден».
+    Снимок живёт столько же, сколько стол (3 часа), и удаляется вместе с ним."""
     with _db(write=True) as con:
+        members = con.execute("SELECT * FROM table_members WHERE code = ? ORDER BY id", (code,)).fetchall()
+        items = con.execute("SELECT * FROM table_items WHERE code = ? ORDER BY id", (code,)).fetchall()
+        people = []
+        for m in members:
+            lines = []
+            for i in items:
+                d = menu.get(i["dish_id"]) if i["member_id"] == m["id"] else None
+                if d:
+                    lines.append({"name": d.name, "qty": i["qty"], "price": d.price, "sum": d.price * i["qty"]})
+            if lines:
+                people.append({"name": m["name"], "items": lines, "sum": sum(x["sum"] for x in lines), "mine": False})
+        snapshot = {"members": people, "total": sum(p["sum"] for p in people)}
+        con.execute("UPDATE shared_tables SET summary = ? WHERE code = ?", (json.dumps(snapshot, ensure_ascii=False), code))
         con.execute("DELETE FROM table_items WHERE code = ?", (code,))
         con.execute("DELETE FROM table_members WHERE code = ?", (code,))
         con.execute("UPDATE shared_tables SET status = 'ordered', owner_user = NULL, expires_at = ? WHERE code = ?",

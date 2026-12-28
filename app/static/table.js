@@ -43,18 +43,20 @@
   function render(s) {
     last = s;
     if (s.status === "ordered") {                   // заказ уже у ресторана: не ошибка, а хорошая новость
-      ["joinBox", "meBox", "menuBox", "ownerBox", "summary", "peopleBox", "copy"].forEach(function (id) { $(id).hidden = true; });
+      ["joinBox", "meBox", "menuBox", "ownerBox", "copy"].forEach(function (id) { $(id).hidden = true; });
       $("rest").textContent = s.restaurant;
       say(s.message);
       $("status").className = "status done";
+      totals(s);
+      $("peopleTitle").textContent = "Состав заказа";
+      $("peopleBox").hidden = !s.members.length;
+      renderMembers(s, false);
       stop();
       return;
     }
     $("rest").textContent = s.restaurant + (s.people_planned ? " · на " + s.people_planned : "") +
       " · ещё " + Math.floor(s.expires_in_min / 60) + " ч " + (s.expires_in_min % 60) + " мин";
-    $("total").textContent = money(s.total);
-    $("budget").textContent = s.budget === null ? "без лимита" : money(s.budget);
-    $("left").textContent = s.left === null ? "—" : money(s.left);
+    totals(s);
     var open = s.status === "open";
     $("joinBox").hidden = !!s.me || !open;
     $("meBox").hidden = !s.me || !open;
@@ -68,6 +70,17 @@
       $("me").textContent = "Вы: " + s.me.name + (s.me.restrictions ? ". Учёл: " + s.me.restrictions : "");
     }
     if (!open && !s.owner) say("Стол закрыт: организатор оформляет заказ. Менять блюда уже нельзя.");
+    renderMembers(s, open || s.owner);
+  }
+
+  function totals(s) {
+    $("total").textContent = money(s.total);
+    $("budget").textContent = s.budget === null ? "без лимита" : money(s.budget);
+    $("left").textContent = s.left === null ? "—" : money(s.left);
+  }
+
+  // Кто что взял. editable: своё можно убрать (стол открыт или это организатор)
+  function renderMembers(s, editable) {
     var box = $("members");
     box.textContent = "";
     if (!s.members.length) box.appendChild(el("p", "hint", "Пока никого. Напишите имя и выберите блюда."));
@@ -84,7 +97,7 @@
         var line = el("div", "line");
         line.appendChild(el("span", "", it.name + " ×" + it.qty));
         line.appendChild(el("span", "sum", money(it.sum)));
-        if (p.mine && (open || s.owner)) {
+        if (p.mine && editable) {
           var del = el("button", "del", "Убрать");
           del.type = "button";
           del.setAttribute("aria-label", "Убрать " + it.name);

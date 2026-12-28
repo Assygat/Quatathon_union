@@ -239,8 +239,10 @@ def test_bot_creates_table_closes_and_makes_one_order_with_sum_of_each():
     sums = [p["sum"] for p in order["table"]]
     assert sums == [d1.price * 2, d2.price] and sum(sums) == order["total"]   # сумма по людям = чек
     assert order["table"][0]["note"] == "аллергия: орехи"
-    v = table.view(code)                                      # имена удалены, страница пишет «Заказ оформлен»
-    assert v["status"] == "ordered" and v["members"] == []
+    v = table.view(code)                       # страница пишет «Заказ оформлен» и состав, совпадающий с чеком
+    assert v["status"] == "ordered"
+    assert [(p["name"], p["sum"]) for p in v["members"]] == [("Аня", d1.price * 2), ("Бек", d2.price)]
+    assert v["total"] == order["total"] and "орех" not in str(v)
 
 
 def test_table_order_cannot_be_rebuilt_by_cheaper_button():
