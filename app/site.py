@@ -18,7 +18,7 @@ from functools import lru_cache
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from app import db, hours, menu
+from app import db, hours, menu, reviews
 from app.channels.web import CSP, STATIC
 from app.rules import ALLERGEN_WORDS
 
@@ -83,6 +83,7 @@ def restaurants(at: datetime) -> list[dict]:
             "open": any(b["open"] for b in branches),
             "next_order": _when(slot.time.astimezone(hours.TZ), at) if slot else None,
             "kids_menu": menu.has_kids_menu(name),
+            "reviews": [{"label": b["label"], "url": b["url"]} for b in reviews.buttons(name)],   # 2ГИС и Google Maps
         })
     return out
 

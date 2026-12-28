@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import (card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, rules, storage, upsell,
+from app import (card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, reviews, rules, storage, upsell,
                  userqueue, wants)
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
@@ -1262,6 +1262,8 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         return t(lang, "operator")
     if OPEN_QUESTION.search(norm(text)) or ("hours" in p.intents and not p.has_order_info):
         return _open_now(lang, at)
+    if "reviews" in p.intents:
+        return _reviews(state, p)
 
     shared = _shared_table(state, p, text, at, msg.user_id)
     if shared is not None:
@@ -1417,6 +1419,21 @@ def _web_links(*links: dict) -> bool:
         return False
     found.extend(links)
     return True
+
+
+def _reviews(state: DialogState, p: Parsed) -> str:
+    """«Какие отзывы?»: кнопки на 2ГИС и Google Maps. Отзывы не пересказываем, рейтинг не называем."""
+    lang = state.lang
+    rest = p.restaurant or state.restaurant or (_restaurant_of(state.cart) if state.cart else None)
+    if not rest:
+        state.once_options = [[r, f"отзывы {r}"] for r in db.restaurant_names()]
+        return t(lang, "reviews_which")
+    buttons = reviews.buttons(rest, t(lang, "btn_2gis"), t(lang, "btn_google"))
+    text = t(lang, "reviews", restaurant=rest)
+    if _web_links(*buttons):
+        return text
+    lines = [f"{b['label']}: {b['url']}" for b in buttons]
+    return text + "\n" + "\n".join(lines)
 
 
 def _table_rests(state: DialogState, people: int, budget: int | None, at: datetime) -> list[str]:
@@ -1627,6 +1644,9 @@ def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
     (на вопрос «сколько вас и можно ли острое?» цифра значит число людей, поэтому нельзя)."""
     lang = state.lang
     keys: list[str] = []
+    if state.once_options:
+        once, state.once_options = state.once_options, []
+        return [(label, text) for label, text in once], True
     if state.profile_offer is not None:
         return [option(lang, "yes_remember"), option(lang, "no_remember")], True
     if state.diet_question:

@@ -34,6 +34,7 @@
     var box = $("restaurants");
     box.textContent = "";
     state.data.restaurants.forEach(function (r) {
+      var card = el("div", "rest-card");
       var b = el("button", "rest");
       b.type = "button";
       b.setAttribute("aria-pressed", state.restaurant === r.name ? "true" : "false");
@@ -47,7 +48,17 @@
       b.addEventListener("click", function () {
         setRestaurant(state.restaurant === r.name ? "" : r.name);
       });
-      box.appendChild(b);
+      card.appendChild(b);
+      // отзывы: только ссылки туда, где их пишут гости; тексты и рейтинги не копируем
+      var links = el("div", "rest-reviews");
+      (r.reviews || []).forEach(function (l) {
+        var a = el("a", "review-link", l.label);
+        a.href = l.url; a.target = "_blank"; a.rel = "noopener";
+        a.setAttribute("aria-label", l.label + ": отзывы о " + r.name);
+        links.appendChild(a);
+      });
+      if (links.childNodes.length) card.appendChild(links);
+      box.appendChild(card);
     });
   }
 

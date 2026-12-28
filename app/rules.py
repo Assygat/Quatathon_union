@@ -303,6 +303,8 @@ def _intents(t: str) -> set[str]:
         found.add("attack")
     if re.search(r"бонус|кэшб[еэ]к|кешб[еэ]к|\d+-?й заказ|баллы|\bакци", t):
         found.add("bonus")
+    if re.search(r"\bотзыв\w*|\bрейтинг\w*|что (?:о (?:них|нем|ресторане) |про (?:них|него) )?пишут|\bпикир\w*|\bпiкiр\w*", t):
+        found.add("reviews")
     if re.search(r"калори|ккал|\bбелк[аиов]|\bбжу\b|углевод", t):
         found.add("calories")
     if re.search(r"гастрит|язв|диабет|панкреатит|желчн|печен[ьи]\b|диет", t):
