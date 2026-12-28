@@ -21,6 +21,9 @@ main:focus{outline:none}
 .tools{display:flex;align-items:center;gap:12px}
 .top select{min-height:44px;padding:0 16px;border-radius:999px;border:2px solid var(--nori);background:transparent;font-weight:650;max-width:220px}
 .top .pill{min-height:44px}
+.place{font-weight:900;font-size:17px;padding:0 4px;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.login select{min-height:54px;border-radius:999px;border:2px solid var(--nori);background:var(--snow);padding:0 22px;font-size:18px;font-weight:650}
+.login .hint{margin:0 0 8px}
 .round{width:44px;height:44px;border-radius:50%;display:grid;place-items:center;box-shadow:inset 0 0 0 2px var(--nori)}
 .round:hover{background:var(--nori);color:var(--butter)}
 .round .mute{display:none}
@@ -158,7 +161,7 @@ main:focus{outline:none}
 @media(max-width:760px){
   body{display:block}
   .top{gap:12px 18px;padding:14px 16px 6px}.top nav{margin-left:0;order:3;width:100%}
-  .tools{order:2;width:100%}.top select{flex:1;max-width:none;min-width:0}.logo img{height:40px}
+  .tools{order:2;width:100%}.top select{flex:1;max-width:none;min-width:0}.place{flex:1;min-width:0;max-width:none}.logo img{height:40px}
   .stages{gap:18px 22px;padding:6px 16px 14px}.stages b{font-size:38px}.stages button{font-size:15px}
   .work{display:block}.queue{padding:0 0 0 16px;background:none}
   .sheet{border-radius:28px 28px 0 0;margin-top:14px}.body{padding:24px 18px}

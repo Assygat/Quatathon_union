@@ -34,8 +34,17 @@ class Settings:
     meta_app_secret: str        # секрет приложения: проверка подписи X-Hub-Signature-256
     meta_verify_token: str      # любая строка: её же вписать в кабинете Meta при подключении webhook
     meta_graph_version: str
-    panel_password: str         # вход в панель менеджера /panel; пусто — панель выключена
+    panel_password: str         # вход в панель менеджера /panel для всей сети; пусто — этот вход выключен
+    panel_passwords: tuple      # ((ключ, пароль), ...): ALL — вся сеть, TAKSIM, AFSONA... — один ресторан; пустые не входят
     meta_display_number: str    # номер бота для ссылки wa.me (корзина из /menu?from=wa); пусто — корзина идёт в веб-чат
+
+
+# Вход в панель (CLAUDE.md 7.8, блок 5): общий пароль видит всю сеть, у каждого ресторана свой.
+# Ключ идёт в cookie, поэтому только латиница; название — точно как в базе меню.
+PANEL_SCOPES = (("ALL", None), ("TAKSIM", "Taksim Fast Food"), ("WOK_POINT", "Wok Point"), ("FRIDAY", "Friday"),
+                ("NAN", "NAN Cakes&Bakes"), ("AFSONA", "AFSONA"), ("AFSONA_FAMILY", "Afsona Family"),
+                ("SARQYT", "Sarqyt"), ("TRAVELERS", "Traveler's Coffee"))
+PANEL_VARS = tuple((key, "PANEL_PASSWORD" if key == "ALL" else f"PANEL_PASSWORD_{key}") for key, _ in PANEL_SCOPES)
 
 
 def settings() -> Settings:
@@ -58,5 +67,6 @@ def settings() -> Settings:
         meta_verify_token=env("META_VERIFY_TOKEN", "").strip(),
         meta_graph_version=env("META_GRAPH_VERSION", "v23.0").strip(),
         panel_password=env("PANEL_PASSWORD", "").strip(),
+        panel_passwords=tuple((key, env(var, "").strip()) for key, var in PANEL_VARS if env(var, "").strip()),
         meta_display_number="".join(ch for ch in env("META_DISPLAY_NUMBER", "") if ch.isdigit()),
     )

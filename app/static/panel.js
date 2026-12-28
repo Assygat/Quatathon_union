@@ -21,7 +21,7 @@ const GO = { accepted: "Принять заказ", cooking: "Начать го�
 const QUICK_REASONS = ["Блюдо закончилось", "Не успеваем к этому времени", "Адрес вне зоны доставки", "Ресторан закрыт"];
 
 const ui = {
-  restaurants: [], rest: localStorage.getItem("panel.rest") || "", stage: 0, sel: null, list: [],
+  restaurants: [], rest: localStorage.getItem("panel.rest") || "", scope: null, stage: 0, sel: null, list: [],
   known: null, fresh: new Map(), sound: localStorage.getItem("panel.sound") !== "off",
   timer: null, audio: null, sheetSig: "", queueSig: "", hold: false,
   open: parseInt(new URLSearchParams(location.search).get("order") || "", 10) || null,   // /panel?order=12
@@ -105,8 +105,19 @@ function toast(text, error = false) {
 
 // --- вход --------------------------------------------------------------------------------
 
+async function loadScopes() {
+  // «Вся сеть» и рестораны, у которых администратор задал пароль. Сами пароли сервер не отдаёт.
+  const { status, data } = await api("/api/panel/scopes");
+  if (status !== 200) return;
+  const keep = localStorage.getItem("panel.scope") || "ALL";
+  $("scope").replaceChildren(...data.scopes.map((s) => el("option", { value: s.key, text: s.name })));
+  if (data.scopes.some((s) => s.key === keep)) $("scope").value = keep;
+}
+
 function showLogin(message = "") {
   stopPolling();
+  loadScopes();
+  $("place").hidden = true;
   $("tools").hidden = true;
   $("nav").hidden = true;
   $("orders-view").hidden = true;
@@ -128,7 +139,9 @@ async function onLogin(event) {
     return;
   }
   $("login-btn").disabled = true;
-  const { status, data } = await api("/api/panel/login", { method: "POST", body: JSON.stringify({ password: input.value }) });
+  const scope = $("scope").value || "ALL";
+  localStorage.setItem("panel.scope", scope);
+  const { status, data } = await api("/api/panel/login", { method: "POST", body: JSON.stringify({ password: input.value, scope }) });
   $("login-btn").disabled = false;
   if (status === 200) {
     input.removeAttribute("aria-invalid");
@@ -167,12 +180,18 @@ async function start() {
   const { status, data } = await api("/api/panel/me");
   if (status === 404) {
     $("login").hidden = false;
-    $("login-form").replaceChildren(el("p", { class: "hint", text: "Панель выключена: администратор не задал пароль (PANEL_PASSWORD)." }));
+    $("login-form").replaceChildren(el("p", { class: "hint", text: "Панель выключена: администратор не задал пароль (PANEL_PASSWORD или PANEL_PASSWORD_<РЕСТОРАН>)." }));
     return;
   }
   if (status !== 200) { showLogin(); return; }
   ui.restaurants = data.restaurants;
-  if (ui.rest && !ui.restaurants.includes(ui.rest)) ui.rest = "";
+  ui.scope = data.scope;
+  // вход одного ресторана: выбора нет, в шапке его название; сервер всё равно отдаёт только его заказы
+  $("rest").hidden = Boolean(ui.scope);
+  $("place").hidden = !ui.scope;
+  $("place").textContent = ui.scope || "";
+  if (ui.scope) ui.rest = ui.scope;
+  else if (ui.rest && !ui.restaurants.includes(ui.rest)) ui.rest = "";
   $("rest").replaceChildren(el("option", { value: "", text: "Все рестораны" }),
     ...ui.restaurants.map((r) => el("option", { value: r, text: r })));
   $("rest").value = ui.rest;
@@ -638,17 +657,17 @@ function renderStats(s) {
     kpi("Оценка", s.rating.average === null ? none : String(s.rating.average).replace(".", ","),
       s.rating.count ? `оценок: ${s.rating.count}` : "оценок пока нет"));
   const empty = "Пока пусто: данные появятся после первых заказов.";
-  $("stat-grid").replaceChildren(
+  $("stat-grid").replaceChildren(...[
     statTable("Популярные блюда", null, ["Блюдо", "Порций"],
       s.popular.map((p) => [el("span", {}, p.name, el("br"), el("span", { class: "sub", text: p.restaurant })), String(p.qty)]), empty),
-    statTable("Искали и не нашли", "По всем ресторанам: чего гости просили, а в меню нет", ["Запрос", "Раз"],
-      s.not_found.map((q) => [q.query, String(q.count)]), "Пока все запросы нашлись в меню."),
+    s.network ? statTable("Искали и не нашли", "По всем ресторанам: чего гости просили, а в меню нет", ["Запрос", "Раз"],
+      s.not_found.map((q) => [q.query, String(q.count)]), "Пока все запросы нашлись в меню.") : null,
     statTable("Последние оценки", null, ["Заказ", "Оценка"],
       s.rating.latest.map((r) => [el("span", {}, `№${r.number}`, r.comment ? el("br") : null,
         r.comment ? el("span", { class: "sub", text: `«${r.comment}»` }) : null), `${r.rating} из 5`]),
       "Оценок пока нет. Бот попросит оценку после выполненного заказа."),
-    statTable("Позвали оператора", "По всем ресторанам", ["Причина", "Когда"],
-      s.handoffs.map((h) => [h.reason, (isToday(h.at) ? "" : day(h.at) + ", ") + hhmm(h.at)]), "Никто не просил оператора."));
+    s.network ? statTable("Позвали оператора", "По всем ресторанам", ["Причина", "Когда"],
+      s.handoffs.map((h) => [h.reason, (isToday(h.at) ? "" : day(h.at) + ", ") + hhmm(h.at)]), "Никто не просил оператора.") : null].filter(Boolean));
 }
 
 // --- запуск ------------------------------------------------------------------------------

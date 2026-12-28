@@ -7,12 +7,14 @@
 import pytest
 
 from app import llm, speech
+from app.config import PANEL_VARS
 
 
 @pytest.fixture(autouse=True)
 def no_real_ai(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "")
-    for key in ("META_TOKEN", "META_PHONE_NUMBER_ID", "META_APP_SECRET", "META_VERIFY_TOKEN", "PANEL_PASSWORD"):
+    for key in ("META_TOKEN", "META_PHONE_NUMBER_ID", "META_APP_SECRET", "META_VERIFY_TOKEN",
+                *(var for _, var in PANEL_VARS)):
         monkeypatch.setenv(key, "")      # ключи Meta из .env в тестах не используются: сеть не трогаем
     monkeypatch.setattr(llm, "transport", None)
     monkeypatch.setattr(speech, "transport", None)

@@ -1,8 +1,10 @@
 """Панель менеджера /panel (CLAUDE.md 7.8): заказы после подтверждения, статусы, аналитика.
 
-- Вход по паролю PANEL_PASSWORD из .env. Пусто — панели нет (404 на всё).
-- После входа браузер получает cookie «срок.случайное.подпись»: подпись HMAC-SHA256 с ключом
-  из пароля. Пароль в браузере не хранится; сменили пароль — все входы недействительны.
+- Вход по паролю из .env: PANEL_PASSWORD видит всю сеть, PANEL_PASSWORD_TAKSIM, _AFSONA и т. д. —
+  только свой ресторан. Пустой пароль — этот вход выключен; все пустые — панели нет (404 на всё).
+- После входа браузер получает cookie «срок.случайное.ресторан.подпись»: подпись HMAC-SHA256 с ключом
+  из пароля этого входа. Пароль в браузере не хранится; сменили пароль — все его входы недействительны.
+- Ресторан входа сервер проверяет в каждом запросе: чужой заказ — 404, другой ресторан в запросе — 404.
 - Попытки входа ограничены: 5 неверных за 15 минут с одного адреса и 50 на всех.
 - Изменения только POST с заголовком X-Panel и cookie SameSite=Strict: чужой сайт не нажмёт кнопку за менеджера.
 - Панель общая на 8 ресторанов (один номер WhatsApp, общая доставка), менеджер выбирает свой:
@@ -28,7 +30,7 @@ from pydantic import BaseModel, Field
 from app import db, orders, receipts, storage, talk
 from app.channels import meta
 from app.channels.web import _client_ip, _static
-from app.config import settings
+from app.config import PANEL_SCOPES, settings
 from app.delivery import CITY
 from app.hours import DELIVERY
 from app.templates import t
@@ -83,39 +85,73 @@ class _Fails:
 fails = _Fails()
 
 
-def _password() -> str:
-    return settings().panel_password
+RESTAURANT_OF = dict(PANEL_SCOPES)       # ключ входа → ресторан (ALL → None, вся сеть)
+
+
+def _passwords() -> dict[str, str]:
+    """Включённые входы: ключ → пароль. Пустые пароли сюда не попадают."""
+    return dict(settings().panel_passwords)
 
 
 def _sign(body: str, password: str) -> str:
     return hmac.new(("panel:" + password).encode(), body.encode(), hashlib.sha256).hexdigest()
 
 
-def make_session(password: str, now: float | None = None) -> str:
+def make_session(password: str, now: float | None = None, scope: str = "ALL") -> str:
     exp = int((time.time() if now is None else now) + SESSION_HOURS * 3600)
-    body = f"{exp}.{secrets.token_urlsafe(12)}"
+    body = f"{exp}.{secrets.token_urlsafe(12)}.{scope}"
     return f"{body}.{_sign(body, password)}"
 
 
+def _parts(value: str) -> tuple[str, str, str, str] | None:
+    parts = value.split(".")
+    return tuple(parts) if len(parts) == 4 else None
+
+
 def valid_session(value: str, password: str, now: float | None = None) -> bool:
+    parts = _parts(value)
+    if not parts or not password:
+        return False
+    exp, nonce, scope, sig = parts
     try:
-        exp, nonce, sig = value.split(".")
         alive = int(exp) > (time.time() if now is None else now)
     except ValueError:
         return False
-    return alive and hmac.compare_digest(sig, _sign(f"{exp}.{nonce}", password))
+    return alive and hmac.compare_digest(sig, _sign(f"{exp}.{nonce}.{scope}", password))
 
 
-def _enabled() -> str:
-    password = _password()
-    if not password:
-        raise HTTPException(404, "Панель выключена: задайте PANEL_PASSWORD в .env")
-    return password
+def session_scope(value: str, now: float | None = None) -> str | None:
+    """Ключ входа из cookie, если подпись верна паролем этого входа сейчас. Иначе None."""
+    parts = _parts(value)
+    if not parts or parts[2] not in RESTAURANT_OF:
+        return None
+    return parts[2] if valid_session(value, _passwords().get(parts[2], ""), now) else None
 
 
-def _auth(request: Request) -> None:
-    if not valid_session(request.cookies.get(COOKIE, ""), _enabled()):
+def _enabled() -> dict[str, str]:
+    passwords = _passwords()
+    if not passwords:
+        raise HTTPException(404, "Панель выключена: задайте PANEL_PASSWORD или PANEL_PASSWORD_<РЕСТОРАН> в .env")
+    return passwords
+
+
+def _auth(request: Request) -> str | None:
+    """Проверить вход. Возвращает ресторан этого входа или None, если вход на всю сеть."""
+    _enabled()
+    scope = session_scope(request.cookies.get(COOKIE, ""))
+    if scope is None:
         raise HTTPException(401, "Войдите в панель")
+    return RESTAURANT_OF[scope]
+
+
+def _scoped(request: Request, name: str | None) -> str | None:
+    """Ресторан запроса. Вход ресторана видит только себя: другой ресторан в запросе — 404, как чужой заказ."""
+    own = _auth(request)
+    if own is None:
+        return _restaurant(name)
+    if name and name != own:
+        raise HTTPException(404, "Заказ не найден")
+    return own
 
 
 def _csrf(x_panel: str | None) -> None:
@@ -153,24 +189,36 @@ def panel_js() -> FileResponse:
 
 class LoginIn(BaseModel):
     password: str = Field(default="", max_length=200)
+    scope: str = Field(default="ALL", max_length=20)      # ALL — вся сеть, TAKSIM, AFSONA... — один ресторан
+
+
+@router.get("/api/panel/scopes")
+def scopes():
+    """Что можно выбрать на входе: «Вся сеть» и рестораны, у которых задан пароль. Пароли не отдаём."""
+    enabled = _enabled()
+    return _json({"scopes": [{"key": key, "name": name or "Вся сеть"} for key, name in PANEL_SCOPES if key in enabled]})
 
 
 @router.post("/api/panel/login")
 def login(body: LoginIn, request: Request, x_panel: str | None = Header(default=None)):
-    password = _enabled()
+    passwords = _enabled()
     _csrf(x_panel)
     ip = _client_ip(request)
     if fails.blocked(ip):
         log.warning("Панель: слишком много попыток входа")
         return JSONResponse({"error": "Слишком много попыток. Подождите 15 минут."}, status_code=429)
-    if not hmac.compare_digest(body.password.encode(), password.encode()):
+    password = passwords.get(body.scope, "")
+    # выключенный вход и неверный пароль отвечают одинаково и считаются попыткой: перебором не узнать
+    if not password or not hmac.compare_digest(body.password.encode(), password.encode()):
         fails.add(ip)
         return JSONResponse({"error": "Неверный пароль."}, status_code=401)
     fails.clear(ip)
-    response = JSONResponse({"ok": True})
+    name = RESTAURANT_OF[body.scope]
+    log.info("Панель: вход (%s)", name or "вся сеть")
+    response = JSONResponse({"ok": True, "restaurant": name})
     https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    response.set_cookie(COOKIE, make_session(password), max_age=SESSION_HOURS * 3600, httponly=True,
-                        samesite="strict", secure=https, path="/")
+    response.set_cookie(COOKIE, make_session(password, scope=body.scope), max_age=SESSION_HOURS * 3600,
+                        httponly=True, samesite="strict", secure=https, path="/")
     return response
 
 
@@ -190,8 +238,9 @@ def _json(data) -> JSONResponse:
 
 @router.get("/api/panel/me")
 def me(request: Request):
-    _auth(request)
-    return _json({"restaurants": db.restaurant_names()})
+    own = _auth(request)
+    return _json({"restaurants": [own] if own else list(db.restaurant_names()), "scope": own,
+                  "title": own or "Вся сеть"})
 
 
 # --- заказы ------------------------------------------------------------------
@@ -246,9 +295,11 @@ def allergy_line(x: dict) -> str:
 
 @router.get("/api/panel/orders")
 def list_orders(request: Request, restaurant: str | None = None):
-    _auth(request)
-    cards = [c for c in (card(r) for r in orders.rows(_restaurant(restaurant))) if c]
-    return _json({"orders": cards, "handoffs": len(storage.handoffs_recent(50))})
+    rest = _scoped(request, restaurant)
+    own = _auth(request)
+    cards = [c for c in (card(r) for r in orders.rows(rest)) if c]
+    # вызовы оператора не привязаны к ресторану: их видит только вход на всю сеть
+    return _json({"orders": cards, "handoffs": 0 if own else len(storage.handoffs_recent(50))})
 
 
 class StepIn(BaseModel):
@@ -260,11 +311,10 @@ class StepIn(BaseModel):
 
 @router.post("/api/panel/orders/{order_id}")
 def step(order_id: int, body: StepIn, request: Request, x_panel: str | None = Header(default=None)):
-    _auth(request)
+    rest = _scoped(request, body.restaurant)
     _csrf(x_panel)
     try:
-        row = orders.advance(order_id, body.to, fee=body.fee, reason=body.reason,
-                             restaurant=_restaurant(body.restaurant))
+        row = orders.advance(order_id, body.to, fee=body.fee, reason=body.reason, restaurant=rest)
     except orders.OrderError as e:
         return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
     log.info("Панель: заказ №%04d → %s", order_id, row["status"])
@@ -274,10 +324,10 @@ def step(order_id: int, body: StepIn, request: Request, x_panel: str | None = He
 @router.post("/api/panel/orders/{order_id}/keep")
 def keep_order(order_id: int, request: Request, restaurant: str | None = None, x_panel: str | None = Header(default=None)):
     """Гость просил отменить принятый заказ, менеджер оставляет его в силе."""
-    _auth(request)
+    rest = _scoped(request, restaurant)
     _csrf(x_panel)
     try:
-        row = orders.keep(order_id, restaurant=_restaurant(restaurant))
+        row = orders.keep(order_id, restaurant=rest)
     except orders.OrderError as e:
         return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
     log.info("Панель: заказ №%04d оставлен в силе", order_id)
@@ -288,10 +338,10 @@ def keep_order(order_id: int, request: Request, restaurant: str | None = None, x
 def send_receipt(order_id: int, request: Request, restaurant: str | None = None,
                  x_panel: str | None = Header(default=None)):
     """«Отправить чек»: картинка уходит гостю в его канал (WhatsApp сразу, веб-чат при следующем опросе)."""
-    _auth(request)
+    rest = _scoped(request, restaurant)
     _csrf(x_panel)
     try:
-        sent = orders.send_receipt(order_id, restaurant=_restaurant(restaurant))
+        sent = orders.send_receipt(order_id, restaurant=rest)
     except orders.OrderError as e:
         return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
     log.info("Панель: чек заказа №%04d отправлен гостю (%s)", order_id, "сразу" if sent else "ждёт гостя")
@@ -333,8 +383,7 @@ def _talk_state(row: dict) -> dict:
 
 @router.get("/api/panel/orders/{order_id}/talk")
 def talk_get(order_id: int, request: Request, restaurant: str | None = None):
-    _auth(request)
-    row, _ = _talk_row(order_id, _restaurant(restaurant))
+    row, _ = _talk_row(order_id, _scoped(request, restaurant))
     return _json(_talk_state(row))
 
 
@@ -347,9 +396,9 @@ class SayIn(BaseModel):
 def talk_say(order_id: int, body: SayIn, request: Request, restaurant: str | None = None,
              x_panel: str | None = Header(default=None)):
     """Менеджер пишет гостю через бота. Первое сообщение забирает разговор: бот молчит до «Вернуть боту»."""
-    _auth(request)
+    rest = _scoped(request, restaurant)
     _csrf(x_panel)
-    row, order = _talk_row(order_id, _restaurant(restaurant))
+    row, order = _talk_row(order_id, rest)
     lang = order.get("lang") or "ru"
     if body.quick:
         if body.quick not in QUICK:
@@ -371,9 +420,9 @@ def talk_say(order_id: int, body: SayIn, request: Request, restaurant: str | Non
 def talk_release(order_id: int, request: Request, restaurant: str | None = None,
                  x_panel: str | None = Header(default=None)):
     """«Вернуть боту»: дальше на сообщения гостя снова отвечает бот, гостю одна строка об этом."""
-    _auth(request)
+    rest = _scoped(request, restaurant)
     _csrf(x_panel)
-    row, order = _talk_row(order_id, _restaurant(restaurant))
+    row, order = _talk_row(order_id, rest)
     if row.get("user_id") and talk.release(row["user_id"]):
         orders._send(row, order, t(order.get("lang") or "ru", "talk_back"), [])
     return _json(_talk_state(row))
@@ -381,8 +430,9 @@ def talk_release(order_id: int, request: Request, restaurant: str | None = None,
 
 # --- аналитика ---------------------------------------------------------------
 
-def stats(restaurant: str | None = None) -> dict:
-    """Только настоящие данные из базы. Нет данных — пустые списки, ничего не придумываем."""
+def stats(restaurant: str | None = None, network: bool = True) -> dict:
+    """Только настоящие данные из базы. Нет данных — пустые списки, ничего не придумываем.
+    network=False — вход одного ресторана: поиск и вызовы оператора общие на сеть, их не показываем."""
     rows = orders.rows(restaurant)
     done = [(r, storage.get_order(r["order_id"])) for r in rows if r["status"] not in orders.CLOSED]
     done = [(r, o) for r, o in done if o]
@@ -403,12 +453,13 @@ def stats(restaurant: str | None = None) -> dict:
                    "latest": [{"number": f"{r['order_id']:04d}", "rating": r["rating"], "comment": r["comment"] or "",
                                "restaurant": r["restaurant"]} for r in rated[:10]]},
         "popular": [{"name": n, "restaurant": rest, "qty": q} for (n, rest), q in dishes.most_common(10)],
-        "not_found": [{"query": q, "count": n} for q, n in storage.not_found_top(10)],
-        "handoffs": [{"at": at, "reason": reason} for _, at, reason in storage.handoffs_recent(10)],
+        "not_found": [{"query": q, "count": n} for q, n in storage.not_found_top(10)] if network else [],
+        "handoffs": [{"at": at, "reason": reason} for _, at, reason in storage.handoffs_recent(10)] if network else [],
+        "network": network,
     }
 
 
 @router.get("/api/panel/stats")
 def stats_api(request: Request, restaurant: str | None = None):
-    _auth(request)
-    return _json(stats(_restaurant(restaurant)))
+    rest = _scoped(request, restaurant)
+    return _json(stats(rest, network=_auth(request) is None))
