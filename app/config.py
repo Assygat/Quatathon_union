@@ -29,6 +29,11 @@ class Settings:
     gemini_model: str
     gemini_fallback_model: str  # на ошибку лимита или недоступность основной модели
     ai_timeout: float           # секунд на ответ ИИ, потом правила
+    meta_token: str             # WhatsApp Cloud API: токен доступа (пусто — канал Meta выключен)
+    meta_phone_number_id: str   # id тестового номера отправителя
+    meta_app_secret: str        # секрет приложения: проверка подписи X-Hub-Signature-256
+    meta_verify_token: str      # любая строка: её же вписать в кабинете Meta при подключении webhook
+    meta_graph_version: str
 
 
 def settings() -> Settings:
@@ -45,4 +50,9 @@ def settings() -> Settings:
         gemini_model=env("GEMINI_MODEL", "gemini-3.1-flash-lite").strip(),
         gemini_fallback_model=env("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash-lite").strip(),
         ai_timeout=float(env("AI_TIMEOUT_SECONDS", "8")),
+        meta_token=env("META_TOKEN", "").strip(),
+        meta_phone_number_id=env("META_PHONE_NUMBER_ID", "").strip(),
+        meta_app_secret=env("META_APP_SECRET", "").strip(),
+        meta_verify_token=env("META_VERIFY_TOKEN", "").strip(),
+        meta_graph_version=env("META_GRAPH_VERSION", "v23.0").strip(),
     )

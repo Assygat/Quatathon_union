@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app import db, receipts, site
-from app.channels import twilio, web
+from app.channels import meta, twilio, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -26,7 +26,8 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="QUATATHON: AI-гид MK Family", lifespan=lifespan)
-app.include_router(twilio.router)
+app.include_router(meta.router)      # WhatsApp: официальный Cloud API, тестовый номер Meta
+app.include_router(twilio.router)    # выключен, пока TWILIO_AUTH_TOKEN пустой (отвечает 503)
 app.include_router(web.router)
 app.include_router(receipts.router)
 app.include_router(site.router)
