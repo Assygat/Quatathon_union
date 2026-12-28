@@ -386,8 +386,11 @@ def parse(text: str) -> Parsed:
     # \b обязателен: «Сәлеметсіз бе» содержит «етсіз», но это приветствие, а не «без мяса»
     p.vegetarian = bool(re.search(r"вегетариан|веган|без мяса|\bет жок|\bетсиз|\bпостн", t))
     p.kids = bool(re.search(r"детск|реб[её]н|для детей|\bдети\b|балага|балалар|\bбала\b|kids", t))
-    p.items, p.remove = wants.parse_items(rest_for_items(t, rest), RESTAURANTS)
-    p.dish_words = [i["key"] for i in p.items]
+    # сначала полные названия блюд по всей базе («Салат «Сарбон»», «НАН СТАЙЛ ЛЮЛЯ»), потом виды блюд
+    exact, left = wants.exact_items(rest_for_items(t, rest), RESTAURANTS)
+    p.items, p.remove = wants.parse_items(left, RESTAURANTS)
+    p.items = exact + p.items
+    p.dish_words = [i["key"] or i["said"] for i in p.items]
     p.extra_words = p.items[0]["words"] if p.items else []
     if re.fullmatch(r"\s*(\d)\s*[.)]?\s*", t):
         p.choice = int(t.strip()[0])

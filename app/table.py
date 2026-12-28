@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from app import diets, hours, menu, profile, rules, storage
+from app.templates import t
 
 LIFETIME = timedelta(hours=3)
 MAX_MEMBERS = 20
@@ -58,9 +59,9 @@ CREATE INDEX IF NOT EXISTS table_items_code ON table_items(code);
 class TableError(Exception):
     """Понятная гостю причина отказа: стол закрыт, бюджет, чужое блюдо."""
 
-    def __init__(self, code: str, message: str, status: int = 400):
+    def __init__(self, code: str, message: str, status: int = 400, extra: dict | None = None):
         super().__init__(message)
-        self.code, self.message, self.status = code, message, status
+        self.code, self.message, self.status, self.extra = code, message, status, extra or {}
 
 
 def _hash(secret: str) -> str:
@@ -273,6 +274,7 @@ def menu_for(code: str, member_secret: str | None = None) -> list[dict]:
         why = [] if d.id in fits else _why(d, f)
         out.append({"id": d.id, "name": d.name, "price": d.price, "category": d.category, "course": d.course,
                     "portion": d.portion, "fits": d.id in fits, "why": ", ".join(why),
+                    "allergy": bool(menu.allergen_hits(d, f["allergens"])),
                     "ask_kitchen": bool(f["diet"]) and d.id in fits and diets.rank(d.id, f["diet"])[0] == 1})
     course = {c: i for i, c in enumerate(COURSES)}
     out.sort(key=lambda x: (not x["fits"], course.get(x["course"], len(COURSES)), fits.get(x["id"], 10_000), x["price"]))
@@ -310,11 +312,32 @@ def join(code: str, name: str, restrictions: str = "", owner_key: str | None = N
 
 
 def add(code: str, member_secret: str, dish_id: str, qty: int = 1, owner_key: str | None = None,
-        allow_over: bool = False) -> dict:
-    return add_many(code, member_secret, [(dish_id, qty)], owner_key, allow_over)
+        allow_over: bool = False, allergy_ok: bool = False) -> dict:
+    return add_many(code, member_secret, [(dish_id, qty)], owner_key, allow_over, allergy_ok)
 
 
-def add_many(code: str, member_secret: str, lines, owner_key: str | None = None, allow_over: bool = False) -> dict:
+def allergy_question(d: menu.Dish, allergens) -> str:
+    """Тот же вопрос, что в чате: «В описании «Салат «Сарбон»» указано: грецкий орех, а у вас аллергия на орехи»."""
+    hits = menu.allergen_hits(d, allergens)
+    on = ", ".join({"рыба": "рыбу", "соя": "сою"}.get(a, a) for a in allergens)
+    named = [w for _, k, w in hits if k == "named"]
+    if named:
+        return t("ru", "allergy_gate_named", name=d.name, what=", ".join(dict.fromkeys(named)), allergen=on)
+    return t("ru", "allergy_gate_maybe", name=d.name, what=", ".join(a for a, _, _ in hits), allergen=on)
+
+
+def similar_for(d: menu.Dish, f: dict, taken: set[str]) -> menu.Dish | None:
+    """«Заменить похожим»: тот же раздел этого ресторана, аллерген гостя не назван, состав известен, цена ближе."""
+    from app import wants   # здесь, чтобы не было круговой зависимости при импорте
+    first = d.name.lower().split()[0]
+    pool = [x for x in menu.all_dishes() if x.restaurant == d.restaurant and x.course == d.course and x.id != d.id
+            and x.id not in taken and not x.ask_operator and (x.description or "").strip()
+            and not wants.why_not(x, **{**f, "diet": (), "diet_strict": False})]
+    return min(pool, key=lambda x: (x.name.lower().split()[0] != first, abs(x.price - d.price), x.id), default=None)
+
+
+def add_many(code: str, member_secret: str, lines, owner_key: str | None = None, allow_over: bool = False,
+             allergy_ok: bool = False) -> dict:
     """Добавить блюда гостю. Всё или ничего: бюджет проверяется и блюда пишутся в одной транзакции."""
     with _db(write=True) as con:
         row = _table(con, code)
@@ -325,10 +348,16 @@ def add_many(code: str, member_secret: str, lines, owner_key: str | None = None,
         if row["status"] != "open" and not (owner and row["status"] == "closed"):
             raise TableError("closed", "Стол закрыт: менять заказ нельзя.", 409)
         add_sum = 0
+        allergens = tuple(json.loads(me["restrictions"]).get("allergens", ()))
         for dish_id, qty in lines:
             d = menu.get(dish_id)
             if d is None or d.restaurant != row["restaurant"]:
                 raise TableError("dish", "Такого блюда нет в меню этого ресторана.")
+            if allergens and menu.allergen_hits(d, allergens) and not allergy_ok:
+                # гость выбрал блюдо со своим аллергеном: не добавляем, а спрашиваем (как в чате)
+                alt = similar_for(d, filters_of(json.loads(me["restrictions"])), set())
+                raise TableError("allergy", allergy_question(d, allergens), 409, {
+                    "dish": d.id, "similar": {"id": alt.id, "name": alt.name, "price": alt.price} if alt else None})
             if not 1 <= int(qty) <= MAX_QTY:
                 raise TableError("qty", f"Количество от 1 до {MAX_QTY}.")
             add_sum += d.price * int(qty)
@@ -440,8 +469,12 @@ def groups(code: str) -> list[dict]:
         lines = [(menu.get(i["dish_id"]), i["qty"]) for i in items if i["member_id"] == m["id"] and menu.get(i["dish_id"])]
         if lines:
             r = json.loads(m["restrictions"])
+            allergens = r.get("allergens", ())
+            # блюда со своим аллергеном участник подтвердил сам (без согласия сервер их не добавляет)
+            allergy = [{"name": d.name, "allergens": list(dict.fromkeys(a for a, _, _ in menu.allergen_hits(d, allergens)))}
+                       for d, _ in lines if menu.allergen_hits(d, allergens)]
             out.append({"name": m["name"], "lines": lines, "sum": sum(d.price * q for d, q in lines),
-                        "note": operator_note(r)})
+                        "note": operator_note(r), "allergy": allergy})
     return out
 
 

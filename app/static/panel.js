@@ -356,6 +356,9 @@ function drawSheet() {
       el("small", { text: o.status === "new" ? "Проверьте состав на кухне до того, как принять заказ"
         : "Перед готовкой ещё раз проверьте состав на кухне" })));
   }
+  for (const line of o.allergy_confirmed || []) {
+    kids.push(el("div", { class: "alert", text: line }));   // гость сам выбрал блюдо со своим аллергеном
+  }
   if (o.diet) {
     kids.push(el("div", { class: "alert soft" }, o.diet,
       o.diet_ask.length ? el("small", { text: "Уточнить на кухне: " + o.diet_ask.join(", ") }) : null));

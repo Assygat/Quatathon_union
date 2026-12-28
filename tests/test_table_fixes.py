@@ -193,20 +193,20 @@ def test_old_database_gets_summary_column(tmp_path, monkeypatch):
     assert table.view(t.code)["status"] == "open"
 
 
-# --- 6. аллергия: точное название сразу не берём -------------------------------------------
+# --- 6. аллергия: сначала находим названное блюдо, потом спрашиваем -------------------------
 
 def test_allergy_exact_name_is_asked_not_taken():
     g = Guest("fish")
     r = g("аллергия на рыбу, хочу том ям")
-    assert "указано: рыба" in r and "Какое выбрать?" in r     # том-ямы Wok Point с лососем — предупредили
+    assert "указано: рыба" in r                                  # том-ямы Wok Point с лососем — предупредили
     assert storage.load_state("fish")["cart"] == []
     assert not any(label.startswith(("Том-ям чикен", "Том-ям,")) for label, _ in g.last.options)
 
 
 def test_allergy_with_exact_doner_asks_first():
     r = Guest("nuts")("аллергия на орехи, донер из курицы")
-    assert "Какое выбрать?" in r
-    assert "Какое выбрать?" not in Guest("plain")("донер из курицы")   # без аллергии точное название — сразу
+    assert "нет полного состава" in r and "Точно добавить?" in r   # нашли сразу, но состав неизвестен — спросили
+    assert "Точно добавить?" not in Guest("plain")("донер из курицы")   # без аллергии — сразу
 
 
 # --- 29.12: аллергия — блюдо с аллергеном или неизвестным составом: предупредить, спросить, потом добавить ----
@@ -218,18 +218,22 @@ def cart_ids(user):
 def test_named_dish_with_allergen_is_asked_not_refused():
     g = Guest("tom")
     r = g("аллергия на рыбу, хочу том ям из Wok Point")
-    assert "«Том-ям чикен», «Том-ям» указано: рыба" in r and "Всё равно добавить одно из них?" in r
+    assert "Какое выбрать?" in r                                   # два том-яма: сначала какой, потом про аллерген
     labels = [label for label, _ in g.last.options]
-    assert labels == ["Том-ям чикен, Wok Point", "Том-ям, Wok Point", "Нет, подобрать другое"]
+    assert labels == ["Том-ям чикен, Wok Point", "Том-ям, Wok Point"]
+    assert storage.load_state("tom")["cart"] == []
+    r = g("2")
+    assert r == "В описании «Том-ям» указано: лосось, а у вас аллергия на рыбу. Точно добавить?"
+    assert [label for label, _ in g.last.options] == ["Без него", "Заменить похожим", "Да, добавить"]
     assert storage.load_state("tom")["cart"] == []
 
 
 def test_confirmed_allergen_dish_is_added_with_warning():
     g = Guest("tom2")
     g("аллергия на рыбу, хочу том ям из Wok Point")
-    r = g("да, всё равно добавь")
-    assert "Какое из них добавить? Напишите номер." in r            # «да» на список — уточняем какое
     g("2")
+    r = g("да, всё равно добавь")
+    assert "Точно добавить?" not in r
     r = g("нас двое, до 10000")
     assert "MK061" in cart_ids("tom2")                               # Том-ям Wok Point, с лососем
     assert "! В «Том-ям» указано: рыба. Добавил по вашей просьбе" in r
@@ -242,8 +246,9 @@ def test_confirmed_allergen_dish_is_added_with_warning():
 def test_no_means_not_added():
     g = Guest("tom3")
     g("аллергия на рыбу, хочу том ям из Wok Point")
+    g("2")
     r = g("нет")
-    assert "Хорошо, эти блюда не добавляю." in r
+    assert "Хорошо, «Том-ям» не добавляю." in r
     assert storage.load_state("tom3")["want"] == []
 
 
@@ -251,9 +256,9 @@ def test_unknown_composition_is_asked_then_added():
     g = Guest("kebab")
     r = g("аллергия на орехи, хочу шашлык из говяжих рулетиков")
     assert r == ("У «Шашлык из говяжих рулетиков» нет полного состава в описании, поэтому проверить «орехи» не могу. "
-                 "Добавить? Состав уточнит оператор.")
-    assert [label for label, _ in g.last.options] == ["Да, добавить", "Нет, без него"]
-    g("1")
+                 "Точно добавить? Состав уточнит оператор.")
+    assert [label for label, _ in g.last.options] == ["Без него", "Заменить похожим", "Да, добавить"]
+    g("3")
     g("самовывоз")
     assert cart_ids("kebab") == ["MK471"]
 
@@ -268,14 +273,13 @@ def test_unanswered_question_does_not_add_dish():
 
 def test_picked_from_list_with_unknown_composition_is_asked():
     g = Guest("doner")
-    g("аллергия на орехи, хочу донер из курицы")
-    r = g("2")                                                     # «Донер из курицы»: описание неточное
-    assert "нет полного состава" in r and "Добавить?" in r
+    r = g("аллергия на орехи, хочу донер из курицы")              # «Донер из курицы»: описание неточное
+    assert "нет полного состава" in r and "Точно добавить?" in r
 
 
 def test_without_allergy_no_extra_question():
     r = Guest("plain2")("хочу шашлык из говяжих рулетиков")
-    assert "Добавить?" not in r and "нет полного состава" not in r
+    assert "добавить?" not in r and "нет полного состава" not in r
 
 
 def test_dish_type_is_not_asked_one_by_one():
@@ -286,7 +290,8 @@ def test_dish_type_is_not_asked_one_by_one():
 def test_kazakh_allergy_question():
     g = Guest("kk")
     r = g("маған жаңғаққа аллергия, шашлык из говяжих рулетиков керек")
-    assert "Қосайын ба?" in r and "толық құрамы жоқ" in r
+    assert "Шынымен қосайын ба?" in r and "толық құрамы жоқ" in r
+    assert [label for label, _ in g.last.options] == ["Онсыз", "Ұқсасына ауыстыру", "Иә, қосу"]
 
 
 def test_kazakh_allergy_word_order():

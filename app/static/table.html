@@ -69,6 +69,16 @@
       <ul id="menu" class="menu"></ul>
     </section>
 
+    <dialog id="allergy" class="ask" aria-labelledby="allergyText">
+      <p id="allergyText"></p>
+      <p id="allergyNone" class="hint" hidden>Похожего блюда, где ваш аллерген не назван, в этом ресторане нет.</p>
+      <div class="ask-row">
+        <button type="button" id="alNo" class="outline">Без него</button>
+        <button type="button" id="alSimilar" class="outline">Заменить похожим</button>
+        <button type="button" id="alYes" class="primary">Да, добавить</button>
+      </div>
+    </dialog>
+
     <p class="demo-note">Демо: заказы не настоящие, оплата только имитация. Цены из меню ресторана. Стол живёт 3 часа.</p>
   </div>
   <script src="/table-static/table.js"></script>

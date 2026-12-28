@@ -155,6 +155,7 @@ def test_order_is_visible_only_in_its_restaurant():
 def test_allergy_and_diet_are_shown_on_card():
     g = Guest("allergic")
     g("аллергия на орехи, донер из курицы 1 шт")
+    g("да, добавить")                         # состав донера неточный: гость подтвердил сам
     g("самовывоз")
     g("как можно скорее, наличные, нет")
     g("да")

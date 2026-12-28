@@ -54,6 +54,14 @@ button { min-height: 44px; padding: 10px 18px; border-radius: 999px; font: inher
 .outline { margin-top: 14px; background: transparent; color: var(--nori); border: 2px solid var(--nori); }
 .outline:hover { background: var(--nori); color: var(--butter); }
 .ghost { margin-top: 14px; background: transparent; color: var(--nori); border: 2px solid var(--nori); }
+/* Вопрос про аллерген: «Без него», «Заменить похожим», «Да, добавить» */
+.ask { border: 0; border-radius: 22px; padding: 22px 20px; max-width: 420px; width: calc(100% - 32px);
+  background: var(--snow); color: var(--nori); }
+.ask::backdrop { background: rgba(18, 48, 42, .55); }
+.ask p { margin: 0 0 8px; font-size: 16px; line-height: 1.45; }
+.ask-row { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.ask-row button { margin-top: 0; width: 100%; }
+.ask [hidden] { display: none; }
 .danger { margin-top: 10px; background: var(--lacquer); color: #FFFFFF; border: 0; }
 .danger:hover { background: #A50D26; }
 button:disabled { opacity: 0.5; cursor: not-allowed; }

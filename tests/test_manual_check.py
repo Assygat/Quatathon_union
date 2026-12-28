@@ -201,11 +201,10 @@ def test_fish_allergy_and_tom_yum_is_warned_and_fish_versions_not_offered():
     r = g("аллергия на рыбу, хочу том ям")
     assert "«Том-ям чикен», «Том-ям» указано: рыба" in r
     assert "указаны морепродукты" in r
-    options = [label for label, _ in g.last.options]
-    # при аллергии даже точное название «Том ям» сразу не берём: предупредили и спрашиваем
-    assert "Какое выбрать?" in r and options
-    assert not any(label.startswith(("Том-ям чикен", "Том-ям,")) for label in options)   # в них лосось
-    g("1")
+    # «Том ям» — точное название блюда без рыбы в описании: берём, про морепродукты предупредили;
+    # том-ямы с лососем не предлагаем
+    picked = [menu.get(i["id"]) for i in g.state.want]
+    assert "Сколько порций?" in r and [d.name for d in picked] == ["Том ям"] and "рыба" not in picked[0].mentions
     r = g("один")
     dish = menu.get(g.state.cart[0][0])
     assert "рыба" not in dish.mentions
@@ -218,7 +217,10 @@ def test_allergy_after_choice_removes_dish_and_says_why():
     g("хочу жареный рис с курицей из Wok Point, двое")
     assert "Жареный рис с курицей" in g.cart()
     r = g("у меня аллергия на яйца")
-    assert "«Жареный рис с курицей» не подходит под ваши ограничения (яйца)" in r
+    # аллергию назвали после выбора: блюдо не выбрасываем молча, а спрашиваем (CLAUDE.md, правка 29.12)
+    assert "В описании «Жареный рис с курицей» указано: яйцо, а у вас аллергия на яйца. Точно добавить?" in r
+    r = g("без него")
+    assert "Хорошо, «Жареный рис с курицей» не добавляю." in r and "Жареный рис с курицей" not in g.cart()
 
 
 # --- 7. Чего нет в ресторане: говорим и предлагаем замену из базы ----------------------------

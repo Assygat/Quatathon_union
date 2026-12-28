@@ -19,7 +19,7 @@ from functools import lru_cache
 from fastapi import APIRouter, HTTPException, Response
 
 from app import storage
-from app.templates import t
+from app.templates import items_text, t
 from receipt import receipt
 
 log = logging.getLogger("quatathon.receipt")
@@ -52,7 +52,10 @@ def receipt_order(order_id: int, order: dict) -> dict:
         address = f"{order['restaurant']}, {order.get('branch') or ''}".strip(", ")
     notes = []
     if order.get("allergens"):
-        notes.append(t(lang, "receipt_allergy", items=", ".join(order["allergens"])))
+        notes.append(t(lang, "receipt_allergy", items=items_text(lang, order["allergens"])))
+    if order.get("allergy_confirmed"):
+        names = ", ".join(dict.fromkeys(f"«{x['name']}»" for x in order["allergy_confirmed"]))
+        notes.append(t(lang, "receipt_allergy_ok", names=names))
     if order.get("vegetarian"):
         notes.append(t(lang, "receipt_veg"))
     return {

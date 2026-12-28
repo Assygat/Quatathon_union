@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from app import diets, menu
 from app.menu import Dish
@@ -214,6 +215,60 @@ def parse_items(t: str, restaurants: list[tuple[str, str]]) -> tuple[list[dict],
             items.append({"key": keys[-1], "also": keys[:-1], "said": said, "words": words,
                           "qty": qty, "rest": rest, "id": None})
     return items, list(dict.fromkeys(removed))
+
+
+@lru_cache(maxsize=1)
+def _full_names() -> list[tuple[re.Pattern, list[str]]]:
+    """Полные названия блюд из базы (от двух слов): «салат сарбон», «нан стайл люля», «донер из курицы».
+    Одно название может быть в нескольких ресторанах — тогда несколько id. Длинные названия проверяем первыми."""
+    by_name: dict[str, list[str]] = {}
+    for d in menu.all_dishes():
+        n = norm(d.name).strip(" .,-")
+        if d.course != "соус" and len(n.split()) >= 2 and len(n) >= 8:
+            by_name.setdefault(n, []).append(d.id)
+    out = []
+    for n in sorted(by_name, key=len, reverse=True):
+        body = r"\s+".join(re.escape(w) for w in n.split())
+        out.append((re.compile(r"(?<![а-яa-z0-9])" + body + r"(?![а-яa-z0-9])"), by_name[n]))
+    return out
+
+
+def exact_items(t: str, restaurants: list[tuple[str, str]]) -> tuple[list[dict], str]:
+    """Блюда, названные полным названием из меню, — по ВСЕЙ базе и до любых ограничений гостя.
+    Возвращает блюда (с количеством) и текст, где эти названия заменены пробелами: дальше
+    разбор по видам блюд («салат», «плов») их не трогает и не подменяет похожими."""
+    named = [name for name, pattern in restaurants if re.search(pattern, t)]
+    taken: list[tuple[int, int]] = []
+    found = []
+    for rx, ids in _full_names():
+        for m in rx.finditer(t):
+            s, e = m.span()
+            if any(s < b and a < e for a, b in taken) or NEGATION.search(t[:s]):
+                continue
+            qty, end = None, e
+            after = re.match(r"\s*(?:[xх×]\s*)?" + _NUM + r"\b" + _NOT_QTY + r"(?:\s*" + _UNIT + r")?", t[e:]) \
+                or re.match(r"\s*" + _NUM + r"\s*" + _UNIT, t[e:])
+            if after:
+                qty, end = _qty(after.group(1)), e + after.end()
+            else:      # «2 донера из курицы»: число в том же предложении, а не «5 штук.» из прошлого
+                pre = re.split(r"[.,;\n]", t[:s])[-1]
+                before = re.search(r"(?:^|\s)" + _NUM + r"\s*(?:" + _UNIT + r"|[xх×])?\s*$", pre)
+                if before:
+                    qty = _qty(before.group(1))
+            pick = list(ids)
+            rests = list(dict.fromkeys(menu.get(i).restaurant for i in pick))
+            here = [r for r in rests if r in named]
+            if len(here) == 1 and len(rests) > 1:
+                pick = [i for i in pick if menu.get(i).restaurant == here[0]]
+            rest = menu.get(pick[0]).restaurant if len({menu.get(i).restaurant for i in pick}) == 1 else None
+            if rest is None and any(rx_key.search(m.group(0)) for rx_key in GUEST.values()):
+                continue   # «салат цезарь» есть в трёх ресторанах: это вид блюда, ресторан выберет разбор по видам
+            taken.append((s, end))
+            found.append((s, {"key": None, "also": [], "said": menu.get(pick[0]).name, "words": [], "qty": qty,
+                              "rest": rest, "id": None, "exact": pick}))
+    for s, e in taken:
+        t = t[:s] + " " * (e - s) + t[e:]
+    return [item for _, item in sorted(found, key=lambda x: x[0])], t
 
 
 def generic_item(text: str) -> dict | None:

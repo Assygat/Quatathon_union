@@ -44,7 +44,7 @@ def _check(code: str, request: Request, secret: str | None = None) -> None:
 
 
 def _error(e: table.TableError) -> JSONResponse:
-    return JSONResponse({"error": e.code, "message": e.message}, status_code=e.status)
+    return JSONResponse({"error": e.code, "message": e.message, **e.extra}, status_code=e.status)
 
 
 @router.get("/table/{code}", include_in_schema=False)
@@ -100,6 +100,7 @@ class ItemIn(BaseModel):
     dish_id: str = Field(max_length=10)
     qty: int = Field(1, ge=1, le=table.MAX_QTY)
     over: bool = False          # «превысить бюджет» — только организатор
+    allergy_ok: bool = False    # «Да, добавить» на вопрос про свой аллерген
 
 
 @router.post("/api/table/{code}/items")
@@ -107,7 +108,7 @@ def add_item(code: str, body: ItemIn, request: Request, x_member: str | None = H
              x_owner: str | None = Header(None)):
     _check(code, request, x_member or x_owner)
     try:
-        return table.add(code, x_member or "", body.dish_id, body.qty, x_owner, body.over)
+        return table.add(code, x_member or "", body.dish_id, body.qty, x_owner, body.over, body.allergy_ok)
     except table.TableError as e:
         return _error(e)
 

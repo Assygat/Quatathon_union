@@ -193,7 +193,7 @@ def test_menu_pick_blocked_by_allergy_is_explained():
     g("аллергия на яйца, нас двое, до 7000")
     reply = g(order_text("MK063")).text
     assert "MK063" not in g.cart_ids()
-    assert "«Жареный рис с курицей» не подходит под ваши ограничения (яйца)" in reply
+    assert "В описании «Жареный рис с курицей» указано: яйцо, а у вас аллергия на яйца. Точно добавить?" in reply
 
 
 def test_menu_pick_over_budget_is_explained():

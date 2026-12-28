@@ -148,13 +148,26 @@
     }).catch(function () { say("Нет связи, пробую ещё раз…", true); });
   }
 
-  function addDish(d, over) {
-    if (!d.fits && !over && !confirm("«" + d.name + "» не подходит: " + d.why + ". Всё равно добавить?")) return;
+  // Блюдо со своим аллергеном: сервер не добавляет его без явного «Да, добавить» и присылает вопрос
+  function askAllergy(d, r) {
+    var box = $("allergy");
+    $("allergyText").textContent = r.message;
+    $("alSimilar").hidden = !r.similar;
+    $("allergyNone").hidden = !!r.similar;
+    $("alNo").onclick = function () { box.close(); say("Хорошо, «" + d.name + "» не добавляю."); };
+    $("alSimilar").onclick = function () { box.close(); addDish({ id: r.similar.id, name: r.similar.name, fits: true }); };
+    $("alYes").onclick = function () { box.close(); addDish(d, false, true); };
+    box.showModal();
+  }
+
+  function addDish(d, over, allergyOk) {
+    if (!d.fits && !d.allergy && !over && !confirm("«" + d.name + "» не подходит: " + d.why + ". Всё равно добавить?")) return;
     busy = true;
-    api("POST", "/items", { dish_id: d.id, qty: 1, over: !!over }).then(function (r) {
+    api("POST", "/items", { dish_id: d.id, qty: 1, over: !!over, allergy_ok: !!allergyOk }).then(function (r) {
       busy = false;
+      if (r.error === "allergy") { askAllergy(d, r); return; }
       if (r.error === "budget" && last && last.owner && !over) {
-        if (confirm(r.message + " Вы организатор: превысить бюджет?")) addDish(d, true);
+        if (confirm(r.message + " Вы организатор: превысить бюджет?")) addDish(d, true, allergyOk);
         return;
       }
       if (r.error) { say(r.message, true); return; }

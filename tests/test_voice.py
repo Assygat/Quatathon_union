@@ -256,3 +256,13 @@ def test_web_voice_rejects_wrong_type_size_and_spam(client):
     codes = [client.post("/chat/api/voice", content=AUDIO, headers={"Content-Type": "audio/wav", "X-Message-Id": f"s{i}"}).status_code
              for i in range(8)]
     assert codes.count(200) == 6 and codes[-1] == 429  # не больше 6 голосовых в минуту: каждое — запрос к ИИ
+
+
+def test_voice_dish_with_allergen_is_asked_like_text():
+    """Голосом — так же, как текстом: блюдо с аллергеном не добавляем без явного «да» (правка 29.12)."""
+    Fake("аллергия на орехи, хочу салат сарбон")
+    voice()
+    r = say("да", i=1)
+    assert "В описании «Салат «Сарбон»» указано: грецкий орех, а у вас аллергия на орехи. Точно добавить?" in r.text
+    assert [label for label, _ in r.options] == ["Без него", "Заменить похожим", "Да, добавить"]
+    assert storage.load_state("guest")["cart"] == []

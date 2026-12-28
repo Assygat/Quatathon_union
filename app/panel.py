@@ -227,12 +227,19 @@ def card(row: dict) -> dict | None:
         "vegetarian": bool(order.get("vegetarian")), "no_spicy": bool(order.get("no_spicy")),
         "diet": f"Стол №{diet}" if diet else None,
         "ask_kitchen": order.get("ask_kitchen") or [], "diet_ask": order.get("diet_ask") or [],
+        "allergy_confirmed": [allergy_line(x) for x in order.get("allergy_confirmed") or []],
         "reason": row["reason"], "rating": row["rating"], "comment": row["comment"],
         "next": [{"to": s, "label": orders.ACTIONS[s]} for s in orders.allowed(row)],
         "waiting_payment": row["status"] == orders.ACCEPTED and row["payment"] == "card",
         "cancel_requested": bool(row.get("cancel_req")) and row["status"] in (orders.ACCEPTED, orders.PAID),
         "receipt": receipts.path(token) if (token := storage.receipt_token(row["order_id"])) else None,
     }
+
+
+def allergy_line(x: dict) -> str:
+    """«Гость с аллергией на орехи сам подтвердил: Салат «Сарбон»» — в панели красным."""
+    who = f"Гость {x['who']}" if x.get("who") else "Гость"
+    return f"{who} с аллергией на {', '.join(x['allergens'])} сам подтвердил: {x['name']}"
 
 
 @router.get("/api/panel/orders")
