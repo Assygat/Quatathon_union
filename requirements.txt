@@ -4,5 +4,6 @@ twilio>=9.14
 python-multipart>=0.0.37
 python-dotenv>=1.2
 pillow>=13
+segno>=1.6
 httpx>=0.29
 pytest>=9

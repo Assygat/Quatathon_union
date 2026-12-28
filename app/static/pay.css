@@ -1,0 +1,59 @@
+/* Имитация оплаты: стиль проекта (Onest, бирюзовый, оранжевый только для главной кнопки). Цветов банков нет. */
+@font-face {
+  font-family: "Onest";
+  src: url("/chat/static/onest.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --teal: #0B4F5C; --teal-line: #C9E1E4; --orange: #FF8A3D; --orange-dark: #E8711F; --ink: #10262B; --muted: #4F656B;
+  --paper: #FFFFFF; --bg: #F2F5F5; --line: #D5E0E2; --warn-soft: #FFF4E5; --warn-ink: #7A4100;
+  --danger: #B3261E; --danger-soft: #FDECEA; --ok: #1E6B3A; --ok-soft: #E6F4EA; --radius: 16px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Onest", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px; line-height: 1.5;
+       color: var(--ink); background: var(--bg); min-height: 100dvh; }
+:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+.bar { display: flex; align-items: center; gap: 12px; padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--teal); color: var(--paper); }
+.brand-mark { width: 36px; height: 36px; border-radius: 10px; background: var(--paper); position: relative; flex: none; }
+.brand-mark::after { content: ""; position: absolute; inset: 9px; border-radius: 50%; border: 4px solid var(--teal); }
+.bar-title { margin: 0; font-weight: 700; font-size: 18px; }
+.bar-sub { margin: 0; font-size: 13px; color: var(--teal-line); }
+.page { max-width: 760px; margin: 0 auto; padding: 16px; }
+.imitation { padding: 16px; border-radius: var(--radius); background: var(--warn-soft); border: 2px dashed var(--orange); text-align: center; }
+.imitation-big { margin: 0; font-size: clamp(24px, 7vw, 36px); font-weight: 900; letter-spacing: 0.04em; color: var(--warn-ink); line-height: 1.15; }
+.imitation-small { margin: 6px 0 0; font-size: 17px; font-weight: 600; color: var(--warn-ink); }
+.layout { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; align-items: start; }
+.receipt { background: var(--paper); border-radius: var(--radius); border: 1px solid var(--line); padding: 20px; box-shadow: 0 8px 24px rgba(11, 79, 92, 0.06); }
+.r-title { margin: 0; font-size: 22px; font-weight: 800; }
+.r-rest { margin: 2px 0 0; color: var(--muted); }
+.lines { list-style: none; margin: 16px 0 0; padding: 12px 0 0; border-top: 2px dashed var(--line); }
+.lines li { display: grid; grid-template-columns: 1fr auto; gap: 10px; padding: 4px 0; }
+.qty { color: var(--muted); white-space: nowrap; }
+.price { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fee { color: var(--muted); }
+.total { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 12px; padding-top: 12px;
+         border-top: 2px dashed var(--line); }
+.total span { font-size: 17px; font-weight: 600; }
+.total strong { font-size: 30px; font-weight: 900; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pay-btn { width: 100%; min-height: 56px; margin-top: 16px; border: 0; border-radius: 14px; background: var(--orange); color: var(--ink);
+           font: inherit; font-size: 18px; font-weight: 800; cursor: pointer; }
+.pay-btn:hover:not(:disabled) { background: var(--orange-dark); }
+.pay-btn:disabled { opacity: 0.6; cursor: wait; }
+.hint { margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 14px; }
+.state { margin: 16px 0 0; padding: 14px 16px; border-radius: 12px; font-weight: 700; font-size: 17px; }
+.state.ok { background: var(--ok-soft); color: var(--ok); }
+.state.bad { background: var(--danger-soft); color: var(--danger); }
+.state p { margin: 4px 0 0; font-weight: 500; font-size: 15px; }
+.loading { margin: 0; color: var(--muted); }
+.qr { display: none; background: var(--paper); border-radius: var(--radius); border: 1px solid var(--line); padding: 16px; text-align: center; }
+.qr h2 { margin: 0 0 8px; font-size: 16px; }
+.qr img { display: block; margin: 0 auto; width: 180px; height: 180px; }
+.qr p { margin: 8px 0 0; font-size: 13px; color: var(--muted); }
+.foot { margin: 20px 0 0; text-align: center; color: var(--muted); font-size: 13px; }
+@media (min-width: 768px) {
+  .page { padding: 24px; }
+  .layout { grid-template-columns: 1fr 240px; }
+  .qr:not([hidden]) { display: block; }
+}
+@media (prefers-reduced-motion: no-preference) { .pay-btn { transition: background-color 0.15s; } }

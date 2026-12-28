@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0B4F5C">
+  <title>Имитация оплаты · ДЕМО</title>
+  <link rel="stylesheet" href="/pay-static/pay.css">
+  <script src="/pay-static/pay.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <div>
+      <p class="bar-title">Оплата заказа</p>
+      <p class="bar-sub">Демо-версия бота</p>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="imitation" aria-label="Предупреждение">
+      <p class="imitation-big">ИМИТАЦИЯ ОПЛАТЫ</p>
+      <p class="imitation-small">Деньги не списываются. Данные карты не нужны.</p>
+    </section>
+
+    <div class="layout">
+      <article class="receipt" id="receipt" aria-live="polite">
+        <p class="loading">Загружаю заказ…</p>
+      </article>
+
+      <aside class="qr" id="qr" hidden>
+        <h2>Открыть на телефоне</h2>
+        <img id="qr-img" alt="QR-код со ссылкой на эту страницу оплаты" width="180" height="180">
+        <p>Наведите камеру телефона на код.</p>
+      </aside>
+    </div>
+
+    <p class="foot">В настоящей версии здесь будет счёт ресторана через его банк. Сейчас это только демонстрация.</p>
+  </main>
+</body>
+</html>

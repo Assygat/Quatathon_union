@@ -131,6 +131,15 @@
       if (item.card.after) div.appendChild(el("p", "card-after", plain(item.card.after)));
     } else if (item.who === "bot" && /(https?:\/\/[^\s]+|\/table\/[A-Za-z0-9_-]+)/.test(item.text || "")) {
       withLinks(div, plain(item.text));
+      var pay = /\/pay\/([A-Za-z0-9_-]{16,64})/.exec(item.text || "");
+      if (pay) {                                    // ссылка на имитацию оплаты: рядом QR, чтобы открыть на телефоне
+        var qr = document.createElement("img");
+        qr.className = "msg-qr";
+        qr.src = "/pay/" + pay[1] + "/qr.svg";
+        qr.alt = "QR-код со ссылкой на оплату (имитация)";
+        qr.width = 140; qr.height = 140;
+        div.appendChild(qr);
+      }
     } else {
       div.textContent = plain(item.text);
     }
