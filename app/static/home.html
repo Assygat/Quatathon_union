@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#FFC72E">
+  <meta name="description" content="Бот соберёт заказ из восьми ресторанов Актобе под ваш бюджет. Демо для хакатона QUATATHON.">
+  <title>MK Family: что поесть сегодня · ДЕМО</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="preload" href="/brand/img/hero.webp" as="image">
+  <link rel="stylesheet" href="/brand/tokens.css">
+  <link rel="stylesheet" href="/home/static/home.css">
+</head>
+<body>
+<header class="top">
+  <a class="logo serif" href="/">MK Family</a>
+  <a href="/menu">Меню</a><a href="#table">Общий стол</a><a href="#places">Рестораны</a>
+  <a class="pill dark" href="/chat">Открыть чат</a>
+</header>
+<main>
+<section class="hero" aria-labelledby="hero-title">
+  <h1 class="serif" id="hero-title"><span>Что поесть</span><em>сегодня?</em></h1>
+  <div class="txt">
+    <p>Напишите, сколько вас и какой бюджет. Бот соберёт заказ из восьми ресторанов Актобе и посчитает его по меню.</p>
+    <div class="cta"><a class="pill dark" href="/chat">Написать боту</a><a class="pill line" href="/menu">Посмотреть меню</a></div>
+  </div>
+  <img class="roll" src="/brand/img/hero.webp" alt="Ролл в форме сообщения, который держат красные палочки">
+  <img class="drift" src="/brand/img/drift.webp" alt="">
+</section>
+<section class="table" id="table" aria-labelledby="table-title">
+  <div>
+    <h2 class="serif" id="table-title">Один стол, <em>у каждого своё</em></h2>
+    <p>Отправьте друзьям ссылку. Каждый выбирает блюда со своего телефона, а ресторан получает один заказ. Кто сколько должен, видно сразу.</p>
+    <a class="pill dark" href="/chat">Собрать общий стол</a>
+  </div>
+  {{SPLIT}}
+</section>
+<section class="places" id="places" aria-labelledby="places-title">
+  <h2 class="serif" id="places-title">Восемь кухонь, <em>один чат</em></h2>
+  <ul>{{PLACES}}</ul>
+  <div class="cta"><a class="pill" href="/chat">Написать боту</a></div>
+</section>
+</main>
+<footer>Демо-версия для хакатона QUATATHON. Заказы не настоящие, деньги не списываются. <a href="/privacy">Политика конфиденциальности</a> · <a href="/terms">Условия</a></footer>
+</body>
+</html>

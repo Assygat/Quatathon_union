@@ -51,9 +51,9 @@ def test_page_opens_without_login():
         assert c.get(path).status_code == 200
 
 
-def test_root_leads_to_chat():
+def test_root_is_home_page_with_chat_and_menu_buttons():
     r = client().get("/", follow_redirects=False)
-    assert r.status_code in (302, 307) and r.headers["location"] == "/chat"
+    assert r.status_code == 200 and 'href="/chat"' in r.text and 'href="/menu"' in r.text
 
 
 def test_config_has_examples():
@@ -157,3 +157,36 @@ def test_bad_cookie_gets_new_session():
     assert r.status_code == 200
     new = r.cookies[web.COOKIE]
     assert new != "bad.value" and web.SESSION_RE.match(new)
+
+
+# --- главная / по макету design/home.html ---------------------------------------------------
+
+def test_home_lists_all_restaurants_with_hours_from_base():
+    from app import db, hours as hrs
+    page = client().get("/").text
+    for name in db.restaurant_names():
+        assert html_escape(name) in page
+        for b in hrs.branches_of(name):
+            assert b.hours_text().replace("-", "–") in page
+
+
+def test_home_example_prices_come_from_menu():
+    from app import menu
+    page = client().get("/").text
+    wok = {d.name: d.price for d in menu.all_dishes() if d.restaurant == "Wok Point"}
+    total = wok["Краб-крем ролл"] * 2 + wok["Сомян"] + wok["Жареный рис с курицей"]
+    assert f"{total:,}".replace(",", " ") + " ₸" in page and "Например" in page
+
+
+def test_home_page_is_safe_and_uses_brand():
+    r = client().get("/")
+    assert "script-src 'self'" in r.headers["content-security-policy"]
+    assert "<script" not in r.text and "style=" not in r.text and "<style" not in r.text
+    assert "/brand/tokens.css" in r.text and "/home/static/home.css" in r.text and "{{" not in r.text
+    assert client().get("/home/static/home.css").status_code == 200
+    assert "0B4F5C" not in r.text.upper()
+
+
+def html_escape(s):
+    import html
+    return html.escape(s)

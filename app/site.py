@@ -12,15 +12,17 @@
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from functools import lru_cache
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 from app import db, hours, menu, reviews
 from app.channels.web import CSP, STATIC
 from app.rules import ALLERGEN_WORDS
+from app.templates import money
 
 router = APIRouter()
 
@@ -34,6 +36,63 @@ def _static(name: str, media_type: str) -> FileResponse:
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
+
+
+# --- главная / по макету design/home.html --------------------------------------
+# Рестораны, адреса, часы и пример общего стола берём из базы меню: на странице нет ни одной
+# цены или часов «от руки». Имена в примере вымышленные, это подписано.
+
+EXAMPLE = (("Айгерим", "Краб-крем ролл", 2), ("Данияр", "Сомян", 1), ("Алия", "Жареный рис с курицей", 1))
+EXAMPLE_REST = "Wok Point"
+
+
+def _split() -> str:
+    dishes = {d.name: d for d in menu.all_dishes() if d.restaurant == EXAMPLE_REST}
+    rows, total = [], 0
+    for who, name, qty in EXAMPLE:
+        d = dishes.get(name)
+        if d is None:
+            continue
+        total += d.price * qty
+        dish = html.escape(d.name) + (f" ×{qty}" if qty > 1 else "")
+        rows.append(f'<div><span>{html.escape(who)}<small>{dish}</small></span><span>{money(d.price * qty)}</span></div>')
+    if not rows:
+        return ""
+    return (f'<div class="split num" aria-label="Пример общего стола"><span class="note">Например, стол в {EXAMPLE_REST}:</span>'
+            + "".join(rows) + f'<div class="t"><span>Весь стол</span><b>{money(total)}</b></div></div>')
+
+
+def _places() -> str:
+    cuisines = db.restaurant_cuisines()
+    out = []
+    for name in db.restaurant_names():
+        branches = hours.branches_of(name)
+        addresses = list(dict.fromkeys(b.address for b in branches))
+        times = list(dict.fromkeys(b.hours_text().replace("-", "–") for b in branches))
+        out.append(f'<li><a href="/menu"><b class="serif">{html.escape(name)}</b>'
+                   f'<span>{html.escape(cuisines.get(name, ""))}</span><span>{html.escape("; ".join(addresses))}</span>'
+                   f'<span class="num">{html.escape(" и ".join(times))}</span></a></li>')
+    return "".join(out)
+
+
+@lru_cache(maxsize=1)
+def home_html() -> str:
+    page = (STATIC / "home.html").read_text(encoding="utf-8")
+    return page.replace("{{SPLIT}}", _split()).replace("{{PLACES}}", _places())
+
+
+@router.get("/", include_in_schema=False)
+def home() -> HTMLResponse:
+    response = HTMLResponse(home_html())
+    response.headers["Content-Security-Policy"] = CSP
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@router.get("/home/static/home.css", include_in_schema=False)
+def home_css() -> FileResponse:
+    return _static("home.css", "text/css; charset=utf-8")
 
 
 @router.get("/menu", include_in_schema=False)

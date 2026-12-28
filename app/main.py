@@ -1,7 +1,8 @@
 """Веб-сервер бота.
 
 Запуск:  .venv/Scripts/python -m uvicorn app.main:app --port 8000
-Веб-чат:  http://localhost:8000/chat   (адрес / тоже ведёт туда)
+Главная:  http://localhost:8000/
+Веб-чат:  http://localhost:8000/chat
 Меню:     http://localhost:8000/menu
 Панель:   http://localhost:8000/panel   (пароль PANEL_PASSWORD из .env)
 Проверка: http://localhost:8000/health , должно быть {"status": "ok"}.
