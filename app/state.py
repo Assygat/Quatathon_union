@@ -39,6 +39,8 @@ class DialogState:
     upsell_offer: str | None = None     # id предложенной допродажи, ждём ответа
     upsell_done: bool = False           # допродажу уже предлагали в этом заказе
     upsell_declined: bool = False       # гость отказался: больше не предлагать
+    upsell_shown: str | None = None     # для отчёта ресторану: что предложили и что взяли
+    upsell_taken: str | None = None
     order_id: int | None = None
     asked: list[str] = field(default_factory=list)       # что уже спрашивали: не спрашивать дважды
     turns: int = 0                      # сколько сообщений гостя обработано

@@ -34,6 +34,7 @@ class Settings:
     meta_app_secret: str        # секрет приложения: проверка подписи X-Hub-Signature-256
     meta_verify_token: str      # любая строка: её же вписать в кабинете Meta при подключении webhook
     meta_graph_version: str
+    panel_password: str         # вход в панель менеджера /panel; пусто — панель выключена
 
 
 def settings() -> Settings:
@@ -55,4 +56,5 @@ def settings() -> Settings:
         meta_app_secret=env("META_APP_SECRET", "").strip(),
         meta_verify_token=env("META_VERIFY_TOKEN", "").strip(),
         meta_graph_version=env("META_GRAPH_VERSION", "v23.0").strip(),
+        panel_password=env("PANEL_PASSWORD", "").strip(),
     )

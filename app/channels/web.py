@@ -26,7 +26,7 @@ from fastapi import APIRouter, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from app import engine, storage
+from app import engine, orders, storage
 from app.channels.base import IncomingMessage
 from app.templates import t
 
@@ -81,6 +81,7 @@ class RateLimiter:
 
 
 per_session = RateLimiter(per_minute=15, min_gap=1.0)
+per_poll = RateLimiter(per_minute=30)          # опрос уведомлений о статусе заказа
 per_ip = RateLimiter(per_minute=40)
 
 
@@ -182,6 +183,17 @@ def message(body: ChatIn, request: Request, response: Response):
     # card: тот же чек структурой (что до чека, сам чек, вопрос после) — страница рисует карточку
     return {"reply": reply.text, "receipt": reply.receipt_url, "card": reply.receipt,
             "options": [{"label": label, "text": text} for label, text in reply.options]}
+
+
+@router.get("/chat/api/updates")
+def updates(request: Request):
+    """Уведомления о статусе заказа (панель менеджера): страница спрашивает раз в несколько секунд."""
+    sid, new = _session(request)
+    if new or not per_poll.allow(sid):
+        return _no_store(JSONResponse({"notices": []}))
+    notices = orders.take_pending(user_id(sid))
+    return _no_store(JSONResponse({"notices": [
+        {"text": n.text, "options": [{"label": label, "text": text} for label, text in n.options]} for n in notices]}))
 
 
 @router.post("/chat/api/reset")

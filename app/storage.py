@@ -184,6 +184,19 @@ def llm_stats() -> dict:
     return {"calls": row[0], "prompt_tokens": row[1], "output_tokens": row[2]}
 
 
+def not_found_top(limit: int = 10) -> list[tuple[str, int]]:
+    """Что искали и не нашли: для панели. Ответы, остановленные guard, сюда не входят."""
+    with _connect() as con:
+        return con.execute("SELECT LOWER(query) q, COUNT(*) n FROM not_found WHERE reason NOT LIKE 'guard:%' "
+                           "GROUP BY q ORDER BY n DESC, MAX(id) DESC LIMIT ?", (limit,)).fetchall()
+
+
+def handoffs_recent(limit: int = 20) -> list[tuple[int, str, str]]:
+    """«Позовите человека» и другие передачи оператору: для панели."""
+    with _connect() as con:
+        return con.execute("SELECT id, at, reason FROM handoffs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+
 def log_not_found(query: str, reason: str) -> None:
     """Неудачный запрос («пицца с ананасами»): материал для отчёта ресторану."""
     with _connect() as con:

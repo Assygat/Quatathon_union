@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#0B4F5C">
+  <title>Панель заказов · ДЕМО</title>
+  <link rel="stylesheet" href="/panel/static/panel.css">
+  <script src="/panel/static/panel.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">К заказам</a>
+
+  <header class="bar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <div>
+        <h1>Панель заказов</h1>
+        <p>Демо-версия · заказы из бота</p>
+      </div>
+    </div>
+    <div class="bar-tools" id="tools" hidden>
+      <label class="rest">
+        <span class="sr-only">Ресторан</span>
+        <select id="rest" aria-label="Ресторан"></select>
+      </label>
+      <nav class="tabs" aria-label="Разделы панели">
+        <a href="#orders" id="tab-orders" class="tab" aria-current="page">Заказы <span class="tab-count" id="new-count" hidden></span></a>
+        <a href="#stats" id="tab-stats" class="tab">Аналитика</a>
+      </nav>
+      <button type="button" class="ghost-light" id="sound" aria-pressed="true">Звук вкл.</button>
+      <button type="button" class="ghost-light" id="logout">Выйти</button>
+    </div>
+  </header>
+
+  <p class="sr-only" id="live" role="status" aria-atomic="true"></p>
+
+  <main id="main" tabindex="-1">
+    <section class="login" id="login" hidden aria-labelledby="login-title">
+      <form class="login-card" id="login-form" novalidate>
+        <h2 id="login-title">Вход для менеджера</h2>
+        <p class="muted">Пароль выдаёт администратор. Гости сюда не попадают.</p>
+        <label for="password">Пароль</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required
+               aria-describedby="login-error">
+        <p class="field-error" id="login-error" role="alert"></p>
+        <button type="submit" class="primary wide" id="login-btn">Войти</button>
+      </form>
+    </section>
+
+    <section id="orders-view" hidden aria-label="Заказы">
+      <div class="col-tabs" role="tablist" aria-label="Этапы заказов" id="col-tabs"></div>
+      <div class="board" id="board"></div>
+    </section>
+
+    <section id="stats-view" hidden aria-labelledby="stats-title">
+      <h2 class="view-title" id="stats-title">Аналитика</h2>
+      <p class="muted" id="stats-scope"></p>
+      <div class="kpis" id="kpis"></div>
+      <div class="stat-grid" id="stat-grid"></div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

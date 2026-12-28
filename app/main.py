@@ -3,6 +3,7 @@
 Запуск:  .venv/Scripts/python -m uvicorn app.main:app --port 8000
 Веб-чат:  http://localhost:8000/chat   (адрес / тоже ведёт туда)
 Меню:     http://localhost:8000/menu
+Панель:   http://localhost:8000/panel   (пароль PANEL_PASSWORD из .env)
 Проверка: http://localhost:8000/health , должно быть {"status": "ok"}.
 """
 
@@ -13,7 +14,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import db, receipts, site, table_page
+from app import db, panel, receipts, site, table_page
 from app.channels import meta, twilio, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -32,6 +33,7 @@ app.include_router(web.router)
 app.include_router(receipts.router)
 app.include_router(site.router)
 app.include_router(table_page.router)     # «Общий стол» /table/<код>
+app.include_router(panel.router)          # панель менеджера /panel (нужен PANEL_PASSWORD)
 
 
 @app.get("/health")

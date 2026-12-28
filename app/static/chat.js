@@ -302,6 +302,21 @@
     orderFromMenu();
   });
 
+  // Статус заказа (менеджер нажал кнопку в панели): уведомления приходят сами, без сообщения гостя.
+  function pollUpdates() {
+    if (document.hidden || busy) return;
+    fetch("/chat/api/updates", { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.json() : { notices: [] }; })
+      .then(function (data) {
+        (data.notices || []).forEach(function (n) {
+          if (n.options && n.options.length) clearOptions();
+          add({ who: "bot", text: n.text, options: n.options || [] });
+        });
+      })
+      .catch(function () { /* нет связи: спросим в следующий раз */ });
+  }
+  setInterval(pollUpdates, 6000);
+
   // Кнопка «Заказать» на сайте-меню ведёт сюда: /chat?dish=MK063.
   // Текст сообщения берём у сервера по id, а не из ссылки.
   function orderFromMenu() {

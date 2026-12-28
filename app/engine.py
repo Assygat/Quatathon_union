@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import (card, db, delivery, diets, guard, hours, table, llm, menu, planner, profile, receipts, rules, storage, upsell,
+from app import (card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, rules, storage, upsell,
                  userqueue, wants)
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
@@ -910,6 +910,7 @@ def _absorb(state: DialogState, found: dict, at: datetime) -> list[str]:
         if state.upsell_offer:
             if yes:
                 state.cart.append([state.upsell_offer, 1])
+                state.upsell_taken = state.upsell_offer
             else:
                 state.upsell_declined = True
             state.upsell_offer = None
@@ -988,6 +989,12 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
         "vegetarian": _restrictions(state)["vegetarian"], "delivery_free": free, "lang": state.lang,
         "time_text": _when(datetime.fromisoformat(state.time), at, state.lang),
         "ai_tokens": state.ai_tokens,
+        "upsell": {"shown": state.upsell_shown, "taken": state.upsell_taken},
+        "no_spicy": _restrictions(state)["no_spicy"],
+        "diet": _restrictions(state)["diet_table"],
+        # «уточнить на кухне»: описание неточное, плюс что уточнить по столу (diets.json)
+        "ask_kitchen": [d.name for d, _ in _lines(state.cart) if d.ask_operator],
+        "diet_ask": diets.info()["diets"].get(str(_restrictions(state)["diet_table"]), {}).get("ask_kitchen", []),
     }
     if state.table_groups:     # один заказ, один чек, блюда по людям с суммой каждого
         payload["table"] = [{"name": g["name"], "note": g.get("note", ""),
@@ -1048,7 +1055,7 @@ def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime,
         offer = upsell.suggest(state.cart, state.budget, method=state.method, zone=state.zone or CITY,
                                **_filters(state))
         if offer:
-            state.upsell_offer = offer.dish.id
+            state.upsell_offer = state.upsell_shown = offer.dish.id
             if offer.reason == "free_delivery":
                 missing = delivery.quote(_total(state.cart), state.zone or CITY).missing
                 offer_text = t(lang, "upsell_free", zone=t(lang, state.zone or CITY), missing=money(missing),
@@ -1193,6 +1200,10 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         return t(state.lang, "no_text")
     if len(text) > MAX_TEXT:
         return t(state.lang, "too_long", limit=MAX_TEXT)
+    if state.status == "done" and orders.awaiting_rating(state.order_id):
+        got = orders.parse_rating(text)          # «5, всё вкусно» после «Выполнен»: оценка видна в панели
+        if got and orders.rate(state.order_id, *got):
+            return t(state.lang, "rated")
     if re.fullmatch(r"\d", text) and 1 <= int(text) <= len(state.options):
         text = state.options[int(text) - 1]      # «2» в WhatsApp = вторая кнопка из прошлого ответа
     at = at.astimezone(hours.TZ)
@@ -1525,6 +1536,7 @@ def _save(state: DialogState, user_id: str, data: dict) -> str:
 
 def _forget(state: DialogState, user_id: str) -> str:
     removed = storage.forget_user(user_id)
+    orders.forget(user_id)
     receipts.png.cache_clear()              # картинки чеков не остаются даже в памяти
     log.info("Гость %s попросил забыть его, удалено: %s", user_id, removed)
     lang = state.lang
@@ -1702,6 +1714,13 @@ def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int |
                 options, number_ok = [], False
             else:
                 storage.save_state(msg.user_id, state.to_dict())
+            if order_id:
+                orders.start(order_id, msg.user_id, msg.channel)      # заказ появился в панели
+            if state.status != "forgotten":
+                # уведомления о статусе, которые канал не смог отправить сам, — перед ответом
+                notices = orders.take_pending(msg.user_id)
+                if notices:
+                    text = _blocks(*(n.text for n in notices), text)
             token = storage.receipt_token(order_id) if order_id else None
             reply = Reply(text, order_id, receipts.path(token) if token else None, tuple(options), number_ok,
                           card.split(text, cards))

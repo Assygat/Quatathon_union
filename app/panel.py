@@ -1,0 +1,293 @@
+"""Панель менеджера /panel (CLAUDE.md 7.8): заказы после подтверждения, статусы, аналитика.
+
+- Вход по паролю PANEL_PASSWORD из .env. Пусто — панели нет (404 на всё).
+- После входа браузер получает cookie «срок.случайное.подпись»: подпись HMAC-SHA256 с ключом
+  из пароля. Пароль в браузере не хранится; сменили пароль — все входы недействительны.
+- Попытки входа ограничены: 5 неверных за 15 минут с одного адреса и 50 на всех.
+- Изменения только POST с заголовком X-Panel и cookie SameSite=Strict: чужой сайт не нажмёт кнопку за менеджера.
+- Панель общая на 8 ресторанов (один номер WhatsApp, общая доставка), менеджер выбирает свой:
+  сервер отдаёт заказы только этого ресторана и не меняет чужие.
+- Аналитика только из базы: заказы, оценки, «искали и не нашли», вызовы оператора.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import secrets
+import threading
+import time
+from collections import Counter, deque
+from pathlib import Path
+
+from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from app import db, orders, storage
+from app.channels.web import _client_ip, _static
+from app.config import settings
+from app.delivery import CITY
+from app.hours import DELIVERY
+
+log = logging.getLogger("quatathon.panel")
+router = APIRouter()
+
+STATIC = Path(__file__).resolve().parent / "static"
+COOKIE = "mk_panel"
+SESSION_HOURS = 12
+WINDOW = 15 * 60
+PER_IP_FAILS, ALL_FAILS = 5, 50
+
+
+# --- вход --------------------------------------------------------------------
+
+class _Fails:
+    """Неверные попытки входа за последние 15 минут: по адресу и всего."""
+
+    def __init__(self):
+        self.by_ip: dict[str, deque[float]] = {}
+        self.all: deque[float] = deque()
+        self.lock = threading.Lock()
+
+    def _trim(self, q: deque[float], now: float) -> None:
+        while q and now - q[0] > WINDOW:
+            q.popleft()
+
+    def blocked(self, ip: str, now: float | None = None) -> bool:
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            q = self.by_ip.get(ip, deque())
+            self._trim(q, now)
+            self._trim(self.all, now)
+            return len(q) >= PER_IP_FAILS or len(self.all) >= ALL_FAILS
+
+    def add(self, ip: str, now: float | None = None) -> None:
+        now = time.monotonic() if now is None else now
+        with self.lock:
+            self.by_ip.setdefault(ip, deque()).append(now)
+            self.all.append(now)
+
+    def clear(self, ip: str | None = None) -> None:
+        with self.lock:
+            if ip is None:
+                self.by_ip.clear()
+                self.all.clear()
+            else:
+                self.by_ip.pop(ip, None)
+
+
+fails = _Fails()
+
+
+def _password() -> str:
+    return settings().panel_password
+
+
+def _sign(body: str, password: str) -> str:
+    return hmac.new(("panel:" + password).encode(), body.encode(), hashlib.sha256).hexdigest()
+
+
+def make_session(password: str, now: float | None = None) -> str:
+    exp = int((time.time() if now is None else now) + SESSION_HOURS * 3600)
+    body = f"{exp}.{secrets.token_urlsafe(12)}"
+    return f"{body}.{_sign(body, password)}"
+
+
+def valid_session(value: str, password: str, now: float | None = None) -> bool:
+    try:
+        exp, nonce, sig = value.split(".")
+        alive = int(exp) > (time.time() if now is None else now)
+    except ValueError:
+        return False
+    return alive and hmac.compare_digest(sig, _sign(f"{exp}.{nonce}", password))
+
+
+def _enabled() -> str:
+    password = _password()
+    if not password:
+        raise HTTPException(404, "Панель выключена: задайте PANEL_PASSWORD в .env")
+    return password
+
+
+def _auth(request: Request) -> None:
+    if not valid_session(request.cookies.get(COOKIE, ""), _enabled()):
+        raise HTTPException(401, "Войдите в панель")
+
+
+def _csrf(x_panel: str | None) -> None:
+    if x_panel != "1":
+        raise HTTPException(403, "Запрос не из панели")
+
+
+def _restaurant(name: str | None) -> str | None:
+    if not name:
+        return None
+    if name not in db.restaurant_names():
+        raise HTTPException(400, "Нет такого ресторана")
+    return name
+
+
+# --- страница ----------------------------------------------------------------
+
+@router.get("/panel", include_in_schema=False)
+def panel_page() -> FileResponse:
+    _enabled()
+    response = _static("panel.html", "text/html; charset=utf-8")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.get("/panel/static/panel.css", include_in_schema=False)
+def panel_css() -> FileResponse:
+    return _static("panel.css", "text/css; charset=utf-8")
+
+
+@router.get("/panel/static/panel.js", include_in_schema=False)
+def panel_js() -> FileResponse:
+    return _static("panel.js", "text/javascript; charset=utf-8")
+
+
+class LoginIn(BaseModel):
+    password: str = Field(default="", max_length=200)
+
+
+@router.post("/api/panel/login")
+def login(body: LoginIn, request: Request, x_panel: str | None = Header(default=None)):
+    password = _enabled()
+    _csrf(x_panel)
+    ip = _client_ip(request)
+    if fails.blocked(ip):
+        log.warning("Панель: слишком много попыток входа")
+        return JSONResponse({"error": "Слишком много попыток. Подождите 15 минут."}, status_code=429)
+    if not hmac.compare_digest(body.password.encode(), password.encode()):
+        fails.add(ip)
+        return JSONResponse({"error": "Неверный пароль."}, status_code=401)
+    fails.clear(ip)
+    response = JSONResponse({"ok": True})
+    https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    response.set_cookie(COOKIE, make_session(password), max_age=SESSION_HOURS * 3600, httponly=True,
+                        samesite="strict", secure=https, path="/")
+    return response
+
+
+@router.post("/api/panel/logout")
+def logout(x_panel: str | None = Header(default=None)):
+    _csrf(x_panel)
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(COOKIE, path="/")
+    return response
+
+
+def _json(data) -> JSONResponse:
+    response = JSONResponse(data)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@router.get("/api/panel/me")
+def me(request: Request):
+    _auth(request)
+    return _json({"restaurants": db.restaurant_names()})
+
+
+# --- заказы ------------------------------------------------------------------
+
+def card(row: dict) -> dict | None:
+    """Карточка заказа для панели: чек, время, адрес, оплата, ограничения, следующий шаг."""
+    order = storage.get_order(row["order_id"])
+    if not order:
+        return None
+    items = [{"name": i["name"], "qty": i["qty"], "sum": i["price"] * i["qty"]} for i in order.get("items", [])]
+    groups = [{"name": g["name"], "sum": g["sum"], "note": g.get("note", ""),
+               "items": [{"name": i["name"], "qty": i["qty"], "sum": i["price"] * i["qty"]} for i in g["items"]]}
+              for g in order.get("table") or []]
+    delivery = order.get("method") == DELIVERY
+    diet = order.get("diet")
+    return {
+        "id": row["order_id"], "number": f"{row['order_id']:04d}", "status": row["status"],
+        "label": orders.LABELS[row["status"]], "restaurant": row["restaurant"],
+        "method": "Доставка" if delivery else "Самовывоз",
+        "payment": "Карта (имитация)" if row["payment"] == "card" else "Наличные",
+        "paid": row["status"] not in (orders.NEW, orders.ACCEPTED, orders.REJECTED) and row["payment"] == "card",
+        "created_at": row["created_at"], "ready_at": row["ready_at"], "time_text": order.get("time_text", ""),
+        "preorder": orders.is_preorder(row),
+        "total": order["total"], "fee": row["fee"], "to_pay": orders.to_pay(row, order),
+        "delivery_free": bool(order.get("delivery_free")),
+        "needs_fee": row["status"] == orders.NEW and delivery and not order.get("delivery_free"),
+        "items": items, "groups": groups,
+        "address": order.get("address") if delivery else None,
+        "zone": ("по городу" if order.get("zone") == CITY else "за город") if delivery and order.get("zone") else None,
+        "branch": None if delivery else order.get("branch"),
+        "people": order.get("people"),
+        "allergens": order.get("allergens") or [], "avoid": order.get("avoid") or [],
+        "vegetarian": bool(order.get("vegetarian")), "no_spicy": bool(order.get("no_spicy")),
+        "diet": f"Стол №{diet}" if diet else None,
+        "ask_kitchen": order.get("ask_kitchen") or [], "diet_ask": order.get("diet_ask") or [],
+        "reason": row["reason"], "rating": row["rating"], "comment": row["comment"],
+        "next": [{"to": s, "label": orders.ACTIONS[s]} for s in orders.allowed(row)],
+        "waiting_payment": row["status"] == orders.ACCEPTED and row["payment"] == "card",
+    }
+
+
+@router.get("/api/panel/orders")
+def list_orders(request: Request, restaurant: str | None = None):
+    _auth(request)
+    cards = [c for c in (card(r) for r in orders.rows(_restaurant(restaurant))) if c]
+    return _json({"orders": cards, "handoffs": len(storage.handoffs_recent(50))})
+
+
+class StepIn(BaseModel):
+    to: str = Field(max_length=20)
+    fee: int | None = Field(default=None, ge=0, le=orders.MAX_FEE)
+    reason: str = Field(default="", max_length=500)
+    restaurant: str | None = Field(default=None, max_length=60)
+
+
+@router.post("/api/panel/orders/{order_id}")
+def step(order_id: int, body: StepIn, request: Request, x_panel: str | None = Header(default=None)):
+    _auth(request)
+    _csrf(x_panel)
+    try:
+        row = orders.advance(order_id, body.to, fee=body.fee, reason=body.reason,
+                             restaurant=_restaurant(body.restaurant))
+    except orders.OrderError as e:
+        return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
+    log.info("Панель: заказ №%04d → %s", order_id, row["status"])
+    return _json({"order": card(row)})
+
+
+# --- аналитика ---------------------------------------------------------------
+
+def stats(restaurant: str | None = None) -> dict:
+    """Только настоящие данные из базы. Нет данных — пустые списки, ничего не придумываем."""
+    rows = orders.rows(restaurant)
+    done = [(r, storage.get_order(r["order_id"])) for r in rows if r["status"] != orders.REJECTED]
+    done = [(r, o) for r, o in done if o]
+    revenue = sum(o["total"] for _, o in done)
+    dishes: Counter = Counter()
+    for _, o in done:
+        for i in o.get("items", []):
+            dishes[(i["name"], i.get("restaurant") or o.get("restaurant"))] += i["qty"]
+    shown = [o for _, o in done if (o.get("upsell") or {}).get("shown")]
+    taken = [o for o in shown if o["upsell"].get("taken")]
+    rated = [r for r in rows if r["rating"]]
+    return {
+        "orders": len(done), "rejected": sum(r["status"] == orders.REJECTED for r in rows),
+        "revenue": revenue, "average": round(revenue / len(done)) if done else None,
+        "upsell": {"shown": len(shown), "taken": len(taken),
+                   "share": round(100 * len(taken) / len(shown)) if shown else None},
+        "rating": {"count": len(rated), "average": round(sum(r["rating"] for r in rated) / len(rated), 1) if rated else None,
+                   "latest": [{"number": f"{r['order_id']:04d}", "rating": r["rating"], "comment": r["comment"] or "",
+                               "restaurant": r["restaurant"]} for r in rated[:10]]},
+        "popular": [{"name": n, "restaurant": rest, "qty": q} for (n, rest), q in dishes.most_common(10)],
+        "not_found": [{"query": q, "count": n} for q, n in storage.not_found_top(10)],
+        "handoffs": [{"at": at, "reason": reason} for _, at, reason in storage.handoffs_recent(10)],
+    }
+
+
+@router.get("/api/panel/stats")
+def stats_api(request: Request, restaurant: str | None = None):
+    _auth(request)
+    return _json(stats(_restaurant(restaurant)))

@@ -14,6 +14,10 @@
 
 Ключи только из .env, в лог они не пишутся. Номер гостя нужен только чтобы ответить:
 в базу идёт его хеш (storage.hash_user). Движок о Meta ничего не знает.
+
+Уведомления о статусе заказа (панель менеджера): номер гостя держим только в памяти сервера
+и только 24 часа после его последнего сообщения — столько Meta разрешает писать первым.
+Перезапуск сервера или окно закрыто: уведомление придёт вместе со следующим ответом бота.
 """
 
 from __future__ import annotations
@@ -22,11 +26,13 @@ import hashlib
 import hmac
 import json
 import logging
+import threading
+import time
 
 import httpx
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
-from app import engine, storage, userqueue
+from app import engine, orders, storage, userqueue
 from app.channels.base import IncomingMessage, Media
 from app.config import settings
 
@@ -44,6 +50,28 @@ ROW_TITLE = 24
 ROW_DESCRIPTION = 72
 ID_LIMIT = 200
 FAILURE_TEXT = "Извините, у меня сбой. Попробуйте написать ещё раз через минуту."
+WINDOW = 24 * 3600       # Meta: бот пишет первым только 24 часа после сообщения гостя
+
+_recent: dict[str, tuple[str, float]] = {}     # хеш гостя → (номер, когда писал); только в памяти
+_recent_lock = threading.Lock()
+
+
+def remember(user_id: str, wa_id: str, at: float | None = None) -> None:
+    now = time.monotonic() if at is None else at
+    with _recent_lock:
+        _recent[user_id] = (wa_id, now)
+        if len(_recent) > 5000:
+            for k in [k for k, (_, seen) in _recent.items() if now - seen > WINDOW]:
+                del _recent[k]
+
+
+def notify(user_id: str, text: str, options) -> bool:
+    """Уведомление о статусе заказа: отправляем, только пока открыто окно 24 часа."""
+    with _recent_lock:
+        wa_id, seen = _recent.get(user_id, ("", 0.0))
+    if not wa_id or time.monotonic() - seen > WINDOW:
+        return False
+    return deliver(wa_id, engine.Reply(text, options=tuple(options), numbered=bool(options)))
 
 
 def _cut(text: str, limit: int) -> str:
@@ -201,9 +229,13 @@ async def incoming(request: Request, background: BackgroundTasks) -> Response:
     except ValueError:
         raise HTTPException(400, "Не JSON") from None
     for to, msg in parse(payload):
+        remember(msg.user_id, to)
         if storage.first_time(msg.message_id, channel.name):
             ticket = userqueue.take_ticket(msg.user_id)
             background.add_task(_answer, to, msg, ticket)
         else:
             log.info("Повтор сообщения %s, пропускаем", msg.message_id)
     return Response("ok", media_type="text/plain")      # 200 сразу: Meta не повторяет запрос
+
+
+orders.SENDERS["meta"] = notify      # панель меняет статус → гостю уходит сообщение в WhatsApp
