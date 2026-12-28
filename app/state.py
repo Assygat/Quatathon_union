@@ -49,6 +49,9 @@ class DialogState:
     diet_question: bool = False         # спросили «Врач назвал номер стола?», ждём ответа
     who: dict = field(default_factory=dict)   # чьё ограничение: {"allergens": "self", "diet": "other"}
     last_reply: str = ""                # прошлый ответ: одинаковый ответ два раза подряд не отправляем
+    table_code: str | None = None       # «Общий стол», который создал этот гость (он организатор)
+    table_pending: dict | None = None   # «создай ссылку», ждём выбора ресторана: {"people", "budget"}
+    table_groups: list = field(default_factory=list)     # блюда стола по людям: [{"name", "items", "note"}]
     profile: dict = field(default_factory=dict)          # сохранённый профиль (с согласия), загружен к заказу
     profile_loaded: bool = False
     profile_offer: dict | None = None   # спросили «запомнить?», ждём ответа

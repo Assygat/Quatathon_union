@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import (card, db, delivery, diets, guard, hours, llm, menu, planner, profile, receipts, rules, storage, upsell,
+from app import (card, db, delivery, diets, guard, hours, table, llm, menu, planner, profile, receipts, rules, storage, upsell,
                  userqueue, wants)
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
@@ -34,6 +34,7 @@ from app.hours import DELIVERY, PICKUP
 from app.menu import Dish
 from app.rules import Parsed, TimeReq
 from app.state import DialogState
+from app.config import settings
 from app.templates import money, option, t
 from app.text import norm
 
@@ -752,6 +753,8 @@ def _comments(state: DialogState, lines: list[tuple[Dish, int]], final: bool = F
     if limits["vegetarian"] and not final:
         out.append(t(lang, "c_veg"))
     out += _diet_comments(state, lines, final)
+    if any(g.get("note") for g in state.table_groups):
+        out.append(t(lang, "c_table_notes"))     # чужие ограничения организатору не показываем, только оператору
     unclear = [d for d in dishes if d.ask_operator]
     if unclear and not state.operator_noted:     # «состав уточнит оператор» — один раз за заказ
         state.operator_noted = True
@@ -824,12 +827,19 @@ def _labels(state: DialogState, lines: list[tuple[Dish, int]]) -> dict[str, str]
     return {d.id: label for d, _ in lines if diets.blocked(d.id, tables, strict)}
 
 
+def _groups(state: DialogState) -> list[tuple[str, list[tuple[Dish, int]]]]:
+    """Общий стол: блюда по людям для чека."""
+    return [(g["name"], [(menu.get(i), q) for i, q in g["items"] if menu.get(i)]) for g in state.table_groups]
+
+
 def _set_card(state: DialogState, lines: list[tuple[Dish, int]], extra: list[str], tail=()) -> str:
     """Набор как чек: блюда, итог, комментарий внизу (сначала что сделал, потом «Учёл», «Осталось», в конце
     второй вариант)."""
     r = lines[0][0].restaurant
-    return card.render(card.Card(t(state.lang, "card_set"), r, list(lines), state.people or 1, state.lang,
-                                 comments=[*extra, *_comments(state, lines), *tail], labels=_labels(state, lines)))
+    title = t(state.lang, "card_table" if state.table_groups else "card_set")
+    return card.render(card.Card(title, r, list(lines), state.people or 1, state.lang,
+                                 comments=[*extra, *_comments(state, lines), *tail], labels=_labels(state, lines),
+                                 groups=_groups(state)))
 
 
 def _want_notes(state: DialogState, best: planner.Plan) -> list[str]:
@@ -931,7 +941,7 @@ def _order_card(state: DialogState, at: datetime, title: str) -> str:
     info.append((t(lang, "i_payment"), t(lang, state.payment)))
     return card.render(card.Card(title, r, lines, state.people or 1, lang,
                                  comments=_comments(state, lines, final=True), info=info,
-                                 labels=_labels(state, lines)))
+                                 labels=_labels(state, lines), groups=_groups(state)))
 
 
 def _summary(state: DialogState, at: datetime) -> str:
@@ -958,8 +968,17 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
         "time_text": _when(datetime.fromisoformat(state.time), at, state.lang),
         "ai_tokens": state.ai_tokens,
     }
+    if state.table_groups:     # один заказ, один чек, блюда по людям с суммой каждого
+        payload["table"] = [{"name": g["name"], "note": g.get("note", ""),
+                             "items": [{"id": i, "name": menu.get(i).name, "qty": q, "price": menu.get(i).price}
+                                       for i, q in g["items"] if menu.get(i)],
+                             "sum": sum(menu.get(i).price * q for i, q in g["items"] if menu.get(i))}
+                            for g in state.table_groups]
     order_id = storage.save_order(user_id, total, payload)
     receipts.create(order_id)
+    if state.table_code:
+        table.finish(state.table_code)       # стол удаляем вместе с именами: они остались только в заказе
+        state.table_code = None
     state.order_id, state.status = order_id, "done"
     log.info("Заказ №%04d передан оператору: %s, %d ₸, %s", order_id, r, total, state.method)
     done = t(state.lang, "done", number=f"{order_id:04d}", fee_part="" if free else t(state.lang, "done_fee"))
@@ -987,6 +1006,8 @@ def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime,
         if state.method != DELIVERY:
             state.method = DELIVERY
         return t(lang, "ask_new_address")
+    if state.status == "confirm" and not entering and p and "change_order" in p.intents and state.table_groups:
+        return _join(t(lang, "table_locked"), _summary(state, at))
     if state.status == "confirm" and not entering and p and "change_order" in p.intents:
         state.status = "proposed"
         return _blocks(_set_card(state, _lines(state.cart), []), t(lang, "q_set"))
@@ -1201,6 +1222,10 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if OPEN_QUESTION.search(norm(text)) or ("hours" in p.intents and not p.has_order_info):
         return _open_now(lang, at)
 
+    shared = _shared_table(state, p, text, at, msg.user_id)
+    if shared is not None:
+        return shared
+
     if state.status == "done":
         if p.has_order_info:
             _reset(state)
@@ -1226,6 +1251,8 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         if picked:
             return _replace(state, menu.get(picked), at, msg.user_id)
     kind = next((k for k in REBUILD if k in p.intents), None)
+    if kind and state.table_groups:
+        return t(state.lang, "table_locked")
     if kind and state.cart and state.status in ("proposed", "details") \
             and not (p.people or p.budget or p.items or p.cuisine or p.restaurant):
         return _rebuild(state, kind, text, at, msg.user_id)
@@ -1288,7 +1315,8 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         else:
             _auto_choice(state, notes)
             answered = True
-    changed = _apply(state, p) or answered or portions or diet_changed
+    # состав общего стола закрыт: сообщения меняют только получение, адрес, время и оплату
+    changed = False if state.table_groups else (_apply(state, p) or answered or portions or diet_changed)
 
     if state.status in ("details", "confirm") and not changed:
         return _join(*notes, _details_step(state, p, text, at, msg.user_id))
@@ -1323,6 +1351,113 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if question:
         return question
     return _propose(state, at, msg.user_id, notes, updated=had_cart, text=text)
+
+
+# --- «Общий стол» -----------------------------------------------------------
+
+def _link(path: str) -> str:
+    return settings().public_base_url + path
+
+
+def _table_rests(state: DialogState, people: int, budget: int | None, at: datetime) -> list[str]:
+    """Два ресторана на выбор: по кухне, если названа, иначе два открытых с набором в бюджете и разной кухней."""
+    rests = menu.restaurants_for(state.cuisine)
+    open_ = [r for r in rests if _soon(r, PICKUP, at)] or rests
+    plans = planner.best_plans(open_, people, budget or DEFAULT_PER_PERSON * people, **_filters(state))
+    fitting = [p.restaurant for p in plans if not p.over_budget] or [p.restaurant for p in plans] or open_
+    cuisines = db.restaurant_cuisines()
+    first = fitting[0]
+    second = next((r for r in fitting[1:] if cuisines[r] != cuisines[first]), fitting[1] if len(fitting) > 1 else None)
+    return [r for r in (first, second) if r]
+
+
+def _create_table(state: DialogState, restaurant: str, user_id: str) -> str:
+    pending = state.table_pending or {}
+    people, budget = pending.get("people"), pending.get("budget")
+    made = table.create(restaurant, budget, people, owner_user=user_id, lang=state.lang)
+    state.table_code, state.table_pending, state.choosing = made.code, None, None
+    lang = state.lang
+    return t(lang, "table_created", restaurant=restaurant,
+             people=t(lang, "table_people", n=people) if people else "",
+             budget=t(lang, "table_budget", budget=money(budget)) if budget else "",
+             link=_link(f"/table/{made.code}"), owner_link=_link(f"/table/{made.code}#key={made.owner_key}"))
+
+
+def _import_table(state: DialogState, code: str) -> str:
+    """Стол закрыт: блюда всех гостей становятся одним заказом организатора, чек по людям."""
+    lang = state.lang
+    info = table.info(code)
+    groups = table.groups(code)
+    if not groups:
+        table.finish(code)
+        state.table_code = None
+        return t(lang, "table_empty")
+    _reset(state)
+    state.lang, state.table_code = lang, code
+    totals: dict[str, int] = {}
+    for g in groups:
+        for d, q in g["lines"]:
+            totals[d.id] = totals.get(d.id, 0) + q
+    state.cart = [[i, q] for i, q in totals.items()]
+    state.restaurant, state.budget = info["restaurant"], info["budget"]
+    state.people = len(groups)
+    state.table_groups = [{"name": g["name"], "items": [[d.id, q] for d, q in g["lines"]], "note": g["note"]}
+                          for g in groups]
+    state.upsell_declined = True           # общий стол собрали сами гости: допродажу не навязываем
+    state.over_budget = state.budget is not None and _total(state.cart) > state.budget
+    state.status = "proposed"
+    return _blocks(t(lang, "table_closed"), _set_card(state, _lines(state.cart), []), t(lang, "ask_method"))
+
+
+def _shared_table(state: DialogState, p: Parsed, text: str, at: datetime, user_id: str) -> str | None:
+    """Создание стола, выбор ресторана, напоминание организатору, закрытие и перенос в заказ."""
+    lang = state.lang
+    ch = state.choosing
+    if state.table_pending is not None and ch and ch.get("kind") == "table_rest":
+        said = norm(text)
+        rests = ch["rests"]
+        r = next((x for x in rests if norm(x) == said), None) or (p.restaurant if p.restaurant else None)
+        if r is None and p.choice and 1 <= p.choice <= len(rests):
+            r = rests[p.choice - 1]
+        if r:
+            return _create_table(state, r, user_id)
+        state.table_pending, state.choosing = None, None      # гость передумал: обычный разговор
+    if "table_create" in p.intents and not state.table_groups:
+        if state.table_code and table.info(state.table_code):
+            info = table.info(state.table_code)
+            if info["status"] == "open":
+                return _table_reminder(state)
+        state.table_code = None
+        people = p.people or state.people
+        budget = p.budget * (people or 1) if p.budget and p.budget_per_person else (p.budget or state.budget)
+        state.table_pending = {"people": people, "budget": budget}
+        if p.cuisine:
+            state.cuisine = p.cuisine
+        restaurant = p.restaurant or state.restaurant
+        if restaurant:
+            return _create_table(state, restaurant, user_id)
+        rests = _table_rests(state, people or 2, budget, at)
+        state.choosing = {"kind": "table_rest", "rests": rests}
+        return t(lang, "table_ask_rest")
+    if state.table_code and not state.table_groups:
+        info = table.info(state.table_code)
+        if info is None:
+            state.table_code = None
+            return t(lang, "table_gone")
+        if info["status"] == "open":
+            if "table_close" in p.intents:
+                table.close_by_user(state.table_code, user_id)
+                return _import_table(state, state.table_code)
+            return _table_reminder(state)
+        return _import_table(state, state.table_code)
+    return None
+
+
+def _table_reminder(state: DialogState) -> str:
+    v = table.view(state.table_code)
+    left = t(state.lang, "table_left", left=money(v["left"])) if v["left"] is not None else ""
+    return t(state.lang, "table_open", n=len(v["members"]), total=money(v["total"]), left=left,
+             link=_link(f"/table/{state.table_code}"))
 
 
 # --- профиль гостя ------------------------------------------------------------
@@ -1431,6 +1566,12 @@ def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
         return [option(lang, "yes_remember"), option(lang, "no_remember")], True
     if state.diet_question:
         return [option(lang, k) for k in ("table_1", "table_2", "table_5", "table_unknown")], True
+    if state.table_pending is not None and state.choosing and state.choosing.get("kind") == "table_rest":
+        return [(r, r) for r in state.choosing["rests"]], True
+    if state.table_code and not state.table_groups:
+        return [option(lang, "table_close")], True
+    if state.table_groups and state.status == "proposed":
+        return [option(lang, "delivery"), option(lang, "pickup")], True
     if state.choosing:
         if state.choosing["kind"] == "restaurant":
             return [(r, r) for r in state.choosing["rests"]], True

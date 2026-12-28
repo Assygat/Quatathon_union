@@ -1,0 +1,419 @@
+"""«Общий стол» (CLAUDE.md 7.3): компания собирает один заказ по ссылке.
+
+Как устроено:
+- Стол создаёт движок по просьбе организатора («нас 5, бюджет 40 000, создай ссылку»).
+  Одинаково в WhatsApp и веб-чате: бот присылает обычную ссылку /table/<код>.
+- Участник открывает ссылку без входа, пишет имя и, если хочет, ограничения. Получает свой
+  секрет (хранится в его браузере): по нему сервер узнаёт, какие блюда его.
+- Права организатора — отдельный секрет из личной ссылки, а не из общей.
+- Один стол — один ресторан, поэтому доставка одна и порог бесплатной считается с общей суммы.
+- Цены только из базы (menu.get), суммы считает этот модуль. Проверка бюджета и запись блюда идут
+  в одной транзакции (BEGIN IMMEDIATE): двое добавляют одновременно — ничего не теряется,
+  бюджет не превышается. Превысить бюджет может только организатор, и только явно.
+- Стол живёт 3 часа. Участников не больше 20. После закрытия менять блюда нельзя
+  (организатор может добрать общее). Имена удаляются вместе со столом.
+- Чужие ограничения участники не видят: только сам гость; оператору — короткая пометка.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from app import diets, hours, menu, planner, profile, rules, storage
+
+LIFETIME = timedelta(hours=3)
+MAX_MEMBERS = 20
+MAX_QTY = 20
+NAME_LEN = 24
+# порядок разделов в меню стола: сначала еда на человека, потом общее и напитки
+COURSES = ["основное", "комбо", "на компанию", "суп", "завтрак", "детское", "салат", "закуска", "гарнир", "хлеб",
+           "выпечка", "десерт", "напиток"]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS shared_tables (
+    code TEXT PRIMARY KEY, owner_hash TEXT NOT NULL, owner_user TEXT, restaurant TEXT NOT NULL,
+    budget INTEGER, people INTEGER, lang TEXT, status TEXT NOT NULL, created_at TEXT, expires_at TEXT
+);
+CREATE TABLE IF NOT EXISTS table_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, secret_hash TEXT NOT NULL, name TEXT NOT NULL,
+    restrictions TEXT NOT NULL, owner INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS table_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, member_id INTEGER NOT NULL,
+    dish_id TEXT NOT NULL, qty INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS table_members_code ON table_members(code);
+CREATE INDEX IF NOT EXISTS table_items_code ON table_items(code);
+"""
+
+
+class TableError(Exception):
+    """Понятная гостю причина отказа: стол закрыт, бюджет, чужое блюдо."""
+
+    def __init__(self, code: str, message: str, status: int = 400):
+        super().__init__(message)
+        self.code, self.message, self.status = code, message, status
+
+
+def _hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+@contextmanager
+def _db(write: bool = False):
+    """Соединение с runtime.db. write=True: BEGIN IMMEDIATE — запись по одной, проверка и запись вместе."""
+    storage.DB.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(storage.DB, timeout=15, isolation_level=None)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA secure_delete = ON")     # удалённые имена затираются в файле базы, а не остаются в нём
+        con.executescript(SCHEMA)
+        con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        try:
+            yield con
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+    finally:
+        con.close()
+
+
+def _now() -> datetime:
+    return hours.now()
+
+
+def _purge(con) -> None:
+    """Устаревшие столы удаляем целиком, вместе с именами и ограничениями."""
+    old = [r["code"] for r in con.execute("SELECT code FROM shared_tables WHERE expires_at < ?",
+                                          (_now().isoformat(),))]
+    for code in old:
+        _delete(con, code)
+
+
+def _delete(con, code: str) -> None:
+    con.execute("DELETE FROM table_items WHERE code = ?", (code,))
+    con.execute("DELETE FROM table_members WHERE code = ?", (code,))
+    con.execute("DELETE FROM shared_tables WHERE code = ?", (code,))
+
+
+# --- ограничения участника -----------------------------------------------------
+
+def parse_restrictions(text: str) -> dict:
+    """«аллергия на орехи, стол 5, без лука» → профиль ограничений (тот же формат, что у профиля гостя)."""
+    text = (text or "")[:200]
+    p = rules.parse(text)
+    data = profile.clean({"allergens": p.allergens, "avoid": p.avoid, "vegetarian": p.vegetarian,
+                          "no_spicy": p.spicy_ok is False or p.diet_table in profile.SPICY_TABLES,
+                          "diet_table": p.diet_table})
+    data["soft"] = bool(p.illness and not p.diet_table)    # «гастрит» без номера: только мягкие блюда
+    return data
+
+
+def filters_of(r: dict) -> dict:
+    tables = diets.tables_of(r.get("diet_table"), r.get("soft", False))
+    return dict(no_spicy=r.get("no_spicy", False), allergens=tuple(r.get("allergens", ())),
+                avoid=tuple(r.get("avoid", ())), vegetarian=r.get("vegetarian", False),
+                diet=tables, diet_strict=bool(r.get("soft")) and not r.get("diet_table"))
+
+
+def describe(r: dict, lang: str = "ru") -> str:
+    text = profile.describe(r, lang)
+    if r.get("soft"):
+        text = "; ".join(x for x in (text, "мягкие блюда (номер стола назначает врач)") if x)
+    return text
+
+
+def operator_note(r: dict) -> str:
+    """Пометка для оператора без лишних подробностей: аллергии называем (это безопасность), стол — нет."""
+    parts = []
+    if r.get("allergens"):
+        parts.append("аллергия: " + ", ".join(r["allergens"]))
+    if r.get("avoid"):
+        parts.append("без: " + ", ".join(r["avoid"]))
+    if r.get("no_spicy"):
+        parts.append("без острого")
+    if r.get("vegetarian"):
+        parts.append("вегетарианское")
+    if r.get("diet_table") or r.get("soft"):
+        parts.append("особое питание")
+    return "; ".join(parts)
+
+
+def clean_name(name: str) -> str:
+    """Имя или псевдоним: без цифр-сумм, звёздочек и переносов, чтобы не путать чек и guard."""
+    name = re.sub(r"[*_~`₸×:\n\r\t<>]", " ", name or "")
+    name = re.sub(r"\d{3,}", "", name)
+    name = re.sub(r"\s+", " ", name).strip()[:NAME_LEN]
+    return name
+
+
+# --- создание и чтение -----------------------------------------------------------
+
+@dataclass(frozen=True)
+class Created:
+    code: str
+    owner_key: str
+
+
+def create(restaurant: str, budget: int | None, people: int | None, owner_user: str = "",
+           lang: str = "ru") -> Created:
+    if restaurant not in {d.restaurant for d in menu.all_dishes()}:
+        raise TableError("restaurant", "Такого ресторана нет в базе.")
+    code, key = secrets.token_urlsafe(12), secrets.token_urlsafe(24)
+    now = _now()
+    with _db(write=True) as con:
+        _purge(con)
+        con.execute("INSERT INTO shared_tables VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+                    (code, _hash(key), owner_user, restaurant, budget, people, lang, now.isoformat(),
+                     (now + LIFETIME).isoformat()))
+    return Created(code, key)
+
+
+def _table(con, code: str):
+    row = con.execute("SELECT * FROM shared_tables WHERE code = ?", (code or "",)).fetchone()
+    if row is None or row["expires_at"] < _now().isoformat():
+        raise TableError("gone", "Стол не найден: он закрыт или прошло больше 3 часов.", 404)
+    return row
+
+
+def _member(con, code: str, secret: str | None):
+    if not secret:
+        return None
+    return con.execute("SELECT * FROM table_members WHERE code = ? AND secret_hash = ?",
+                       (code, _hash(secret))).fetchone()
+
+
+def is_owner(row, key: str | None) -> bool:
+    return bool(key) and secrets.compare_digest(row["owner_hash"], _hash(key))
+
+
+def _total(con, code: str) -> int:
+    total = 0
+    for it in con.execute("SELECT dish_id, qty FROM table_items WHERE code = ?", (code,)):
+        d = menu.get(it["dish_id"])
+        total += d.price * it["qty"] if d else 0
+    return total
+
+
+def info(code: str) -> dict | None:
+    """Стол без секретов (для движка): ресторан, бюджет, статус, владелец-чат. None — нет или устарел."""
+    try:
+        with _db() as con:
+            row = _table(con, code)
+            return {k: row[k] for k in ("code", "restaurant", "budget", "people", "status", "owner_user", "lang")}
+    except TableError:
+        return None
+
+
+def view(code: str, member_secret: str | None = None, owner_key: str | None = None) -> dict:
+    """Что видит участник: общая корзина по людям, итог и остаток. Чужие ограничения не показываем."""
+    with _db() as con:
+        row = _table(con, code)
+        me = _member(con, code, member_secret)
+        members = con.execute("SELECT * FROM table_members WHERE code = ? ORDER BY id", (code,)).fetchall()
+        items = con.execute("SELECT * FROM table_items WHERE code = ? ORDER BY id", (code,)).fetchall()
+    people, total = [], 0
+    for m in members:
+        mine = [i for i in items if i["member_id"] == m["id"]]
+        lines = []
+        for i in mine:
+            d = menu.get(i["dish_id"])
+            if d:
+                lines.append({"item_id": i["id"], "dish_id": d.id, "name": d.name, "qty": i["qty"],
+                              "price": d.price, "sum": d.price * i["qty"]})
+        s = sum(x["sum"] for x in lines)
+        total += s
+        people.append({"name": m["name"], "items": lines, "sum": s, "mine": bool(me and me["id"] == m["id"])})
+    budget = row["budget"]
+    left = budget - total if budget is not None else None
+    expires = datetime.fromisoformat(row["expires_at"])
+    out = {
+        "code": code, "status": row["status"], "restaurant": row["restaurant"], "budget": budget,
+        "people_planned": row["people"], "members": people, "total": total, "left": left,
+        "owner": is_owner(row, owner_key), "expires_in_min": max(0, int((expires - _now()).total_seconds() // 60)),
+        "max_members": MAX_MEMBERS, "me": None,
+    }
+    if me:
+        r = json.loads(me["restrictions"])
+        out["me"] = {"name": me["name"], "restrictions": describe(r)}
+    return out
+
+
+def menu_for(code: str, member_secret: str | None = None) -> list[dict]:
+    """Меню ресторана стола: подходящее этому гостю — выше, неподходящее — внизу с причиной."""
+    with _db() as con:
+        row = _table(con, code)
+        me = _member(con, code, member_secret)
+    r = json.loads(me["restrictions"]) if me else {}
+    f = filters_of(r)
+    fits = {d.id: i for i, d in enumerate(menu.search(restaurant=row["restaurant"], **f))}
+    out = []
+    for d in menu.all_dishes():
+        if d.restaurant != row["restaurant"] or d.course == "соус":
+            continue
+        why = [] if d.id in fits else _why(d, f)
+        out.append({"id": d.id, "name": d.name, "price": d.price, "category": d.category, "course": d.course,
+                    "portion": d.portion, "fits": d.id in fits, "why": ", ".join(why),
+                    "ask_kitchen": bool(f["diet"]) and d.id in fits and diets.rank(d.id, f["diet"])[0] == 1})
+    course = {c: i for i, c in enumerate(COURSES)}
+    out.sort(key=lambda x: (not x["fits"], course.get(x["course"], len(COURSES)), fits.get(x["id"], 10_000), x["price"]))
+    return out
+
+
+def _why(d, f: dict) -> list[str]:
+    from app import wants   # здесь, чтобы не было круговой зависимости при импорте
+    return wants.why_not(d, **f) or ["не подходит под ограничения"]
+
+
+# --- изменения (каждое — одна транзакция) ----------------------------------------------
+
+def join(code: str, name: str, restrictions: str = "", owner_key: str | None = None) -> dict:
+    name = clean_name(name)
+    if not name:
+        raise TableError("name", "Напишите имя или псевдоним.")
+    r = parse_restrictions(restrictions)
+    secret = secrets.token_urlsafe(16)
+    with _db(write=True) as con:
+        row = _table(con, code)
+        if row["status"] != "open":
+            raise TableError("closed", "Стол уже закрыт: присоединиться нельзя.", 409)
+        count = con.execute("SELECT COUNT(*) FROM table_members WHERE code = ?", (code,)).fetchone()[0]
+        if count >= MAX_MEMBERS:
+            raise TableError("full", f"За столом уже {MAX_MEMBERS} человек: это максимум.", 409)
+        names = {m["name"].lower() for m in con.execute("SELECT name FROM table_members WHERE code = ?", (code,))}
+        base, n = name, 2
+        while name.lower() in names:            # два «Ани» — «Аня 2»
+            name = f"{base[:NAME_LEN - 3]} {n}"
+            n += 1
+        con.execute("INSERT INTO table_members (code, secret_hash, name, restrictions, owner) VALUES (?, ?, ?, ?, ?)",
+                    (code, _hash(secret), name, json.dumps(r, ensure_ascii=False), int(is_owner(row, owner_key))))
+    return {"member": secret, "name": name, "restrictions": describe(r)}
+
+
+def add(code: str, member_secret: str, dish_id: str, qty: int = 1, owner_key: str | None = None,
+        allow_over: bool = False) -> dict:
+    return add_many(code, member_secret, [(dish_id, qty)], owner_key, allow_over)
+
+
+def add_many(code: str, member_secret: str, lines, owner_key: str | None = None, allow_over: bool = False) -> dict:
+    """Добавить блюда гостю. Всё или ничего: бюджет проверяется и блюда пишутся в одной транзакции."""
+    with _db(write=True) as con:
+        row = _table(con, code)
+        me = _member(con, code, member_secret)
+        if me is None:
+            raise TableError("member", "Сначала напишите имя: так видно, чьё блюдо.", 403)
+        owner = is_owner(row, owner_key)
+        if row["status"] != "open" and not (owner and row["status"] == "closed"):
+            raise TableError("closed", "Стол закрыт: менять заказ нельзя.", 409)
+        add_sum = 0
+        for dish_id, qty in lines:
+            d = menu.get(dish_id)
+            if d is None or d.restaurant != row["restaurant"]:
+                raise TableError("dish", "Такого блюда нет в меню этого ресторана.")
+            if not 1 <= int(qty) <= MAX_QTY:
+                raise TableError("qty", f"Количество от 1 до {MAX_QTY}.")
+            add_sum += d.price * int(qty)
+        total = _total(con, code)
+        budget = row["budget"]
+        if budget is not None and total + add_sum > budget and not (owner and allow_over):
+            left = max(budget - total, 0)
+            raise TableError("budget", f"Не помещается в общий бюджет: осталось {left:,} ₸.".replace(",", " "), 409)
+        for dish_id, qty in lines:
+            same = con.execute("SELECT id FROM table_items WHERE code = ? AND member_id = ? AND dish_id = ?",
+                               (code, me["id"], dish_id)).fetchone()
+            if same:
+                con.execute("UPDATE table_items SET qty = MIN(qty + ?, ?) WHERE id = ?", (int(qty), MAX_QTY, same["id"]))
+            else:
+                con.execute("INSERT INTO table_items (code, member_id, dish_id, qty) VALUES (?, ?, ?, ?)",
+                            (code, me["id"], dish_id, int(qty)))
+        return {"total": total + add_sum, "left": budget - total - add_sum if budget is not None else None}
+
+
+def remove(code: str, member_secret: str, item_id: int, owner_key: str | None = None) -> None:
+    """Участник удаляет только своё. После закрытия — только организатор (своё и общее)."""
+    with _db(write=True) as con:
+        row = _table(con, code)
+        me = _member(con, code, member_secret)
+        item = con.execute("SELECT * FROM table_items WHERE id = ? AND code = ?", (item_id, code)).fetchone()
+        if item is None:
+            raise TableError("item", "Этого блюда уже нет.", 404)
+        if me is None or item["member_id"] != me["id"]:
+            raise TableError("not_yours", "Удалять можно только свои блюда.", 403)
+        if row["status"] != "open" and not (is_owner(row, owner_key) and row["status"] == "closed"):
+            raise TableError("closed", "Стол закрыт: менять заказ нельзя.", 409)
+        con.execute("DELETE FROM table_items WHERE id = ?", (item_id,))
+
+
+def pick_for(code: str, member_secret: str) -> dict:
+    """«Подбери мне»: блюдо под ограничения гостя на его долю оставшегося бюджета."""
+    with _db() as con:
+        row = _table(con, code)
+        me = _member(con, code, member_secret)
+        if me is None:
+            raise TableError("member", "Сначала напишите имя: так видно, чьё блюдо.", 403)
+        r = json.loads(me["restrictions"])
+        total = _total(con, code)
+        with_items = {i["member_id"] for i in con.execute("SELECT member_id FROM table_items WHERE code = ?", (code,))}
+        members = con.execute("SELECT COUNT(*) FROM table_members WHERE code = ?", (code,)).fetchone()[0]
+    planned = max(row["people"] or 0, members)
+    waiting = max(planned - len(with_items - {me["id"]}), 1)
+    share = (row["budget"] - total) // waiting if row["budget"] is not None else 4000
+    if share <= 0:
+        raise TableError("budget", "Общий бюджет закончился.", 409)
+    plan = planner.plan(row["restaurant"], 1, share, **filters_of(r))
+    if plan is None or plan.over_budget or not plan.lines:
+        raise TableError("nothing", "Под ваши ограничения и остаток бюджета ничего не нашёл. Выберите сами из меню.", 409)
+    mains = [(d.id, q) for d, q in plan.lines if d.course not in menu.SHARED] or [(d.id, q) for d, q in plan.lines]
+    add_many(code, member_secret, mains)
+    return {"added": [menu.get(i).name for i, _ in mains]}
+
+
+def close(code: str, owner_key: str) -> None:
+    with _db(write=True) as con:
+        row = _table(con, code)
+        if not is_owner(row, owner_key):
+            raise TableError("owner", "Закрыть стол может только организатор.", 403)
+        if row["status"] == "open":
+            con.execute("UPDATE shared_tables SET status = 'closed' WHERE code = ?", (code,))
+
+
+def close_by_user(code: str, owner_user: str) -> bool:
+    """«Закрой стол» в чате: организатор узнаётся по своему диалогу, а не по ссылке."""
+    with _db(write=True) as con:
+        row = _table(con, code)
+        if not owner_user or row["owner_user"] != owner_user:
+            return False
+        if row["status"] == "open":
+            con.execute("UPDATE shared_tables SET status = 'closed' WHERE code = ?", (code,))
+        return True
+
+
+def groups(code: str) -> list[dict]:
+    """Блюда по людям для итогового чека и оператора: [{name, lines: [(Dish, qty)], sum, note}]."""
+    with _db() as con:
+        _table(con, code)
+        members = con.execute("SELECT * FROM table_members WHERE code = ? ORDER BY id", (code,)).fetchall()
+        items = con.execute("SELECT * FROM table_items WHERE code = ? ORDER BY id", (code,)).fetchall()
+    out = []
+    for m in members:
+        lines = [(menu.get(i["dish_id"]), i["qty"]) for i in items if i["member_id"] == m["id"] and menu.get(i["dish_id"])]
+        if lines:
+            r = json.loads(m["restrictions"])
+            out.append({"name": m["name"], "lines": lines, "sum": sum(d.price * q for d, q in lines),
+                        "note": operator_note(r)})
+    return out
+
+
+def finish(code: str) -> None:
+    """Заказ передан оператору: стол удаляем, имена вместе с ним."""
+    with _db(write=True) as con:
+        _delete(con, code)
+

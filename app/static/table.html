@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0B4F5C">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>Общий стол · MK Family · демо</title>
+  <link rel="stylesheet" href="/table-static/table.css">
+</head>
+<body>
+  <div class="app">
+    <header class="top">
+      <div>
+        <h1>Общий стол</h1>
+        <p id="rest">Загружаю…</p>
+      </div>
+      <button type="button" id="copy" class="copy">Скопировать ссылку</button>
+    </header>
+
+    <section id="summary" class="summary" aria-live="polite">
+      <div><span class="label">Итого</span><strong id="total">0 ₸</strong></div>
+      <div><span class="label">Бюджет</span><strong id="budget">—</strong></div>
+      <div><span class="label">Осталось</span><strong id="left">—</strong></div>
+    </section>
+    <p id="status" class="status" role="status"></p>
+
+    <section id="joinBox" class="panel" hidden>
+      <h2>Как вас записать?</h2>
+      <form id="join" autocomplete="off">
+        <label for="name">Имя или псевдоним</label>
+        <input id="name" maxlength="24" required placeholder="Например: Аня">
+        <label for="restr">Ограничения, если есть <span class="hint">(видите только вы и оператор)</span></label>
+        <input id="restr" maxlength="200" placeholder="аллергия на орехи, стол 5, без острого">
+        <button type="submit" class="primary">Сесть за стол</button>
+      </form>
+    </section>
+
+    <section id="meBox" class="panel" hidden>
+      <p id="me"></p>
+      <div class="row">
+        <button type="button" id="pick" class="primary">Подбери мне</button>
+      </div>
+    </section>
+
+    <section id="ownerBox" class="panel owner" hidden>
+      <h2>Вы организатор</h2>
+      <p id="ownerText">Когда все выберут, закройте стол. Потом вернитесь в чат с ботом и напишите любое сообщение: пришлю итог и спрошу адрес.</p>
+      <button type="button" id="close" class="danger">Закрыть стол</button>
+    </section>
+
+    <section class="panel">
+      <h2>Кто что взял</h2>
+      <div id="members"></div>
+    </section>
+
+    <section id="menuBox" class="panel" hidden>
+      <h2>Меню <span class="hint">подходящее вам выше</span></h2>
+      <input id="search" type="search" placeholder="Поиск по меню" aria-label="Поиск по меню">
+      <ul id="menu" class="menu"></ul>
+    </section>
+
+    <p class="demo-note">Демо: заказы не настоящие, оплата только имитация. Цены из меню ресторана. Стол живёт 3 часа.</p>
+  </div>
+  <script src="/table-static/table.js"></script>
+</body>
+</html>

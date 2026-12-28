@@ -295,6 +295,10 @@ body {
 .card-items { list-style: none; margin: 0; padding: 8px 0; border-bottom: 2px dashed var(--line); }
 .card-item { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: baseline; padding: 4px 0; }
 .card-qty { color: var(--muted); font-size: 14px; }
+.card-group { display: flex; justify-content: space-between; padding: 8px 0 2px; font-weight: 700; }
+.msg-link { color: var(--teal); word-break: break-all; }
+.copy-link { margin: 4px 0 4px 6px; min-height: 36px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--teal);
+             background: var(--paper); color: var(--teal); font: inherit; font-size: 14px; cursor: pointer; }
 .card-who { grid-column: 1 / -1; color: var(--muted); font-size: 13px; margin-top: -2px; }
 .card-sum { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .card-total { display: flex; justify-content: space-between; padding-top: 8px; font-weight: 700; font-size: 18px; }

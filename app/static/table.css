@@ -1,0 +1,51 @@
+/* Те же цвета, что у веб-чата: бирюзовый и оранжевый. */
+:root {
+  --teal: #0B4F5C; --teal-soft: #E8F3F4; --orange: #FF8A3D; --ink: #10262B; --muted: #4F656B;
+  --paper: #FFFFFF; --bg: #F2F5F5; --line: #D5E0E2; --error: #B3261E; --radius: 16px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 16px;
+       line-height: 1.5; color: var(--ink); background: var(--teal); }
+.app { max-width: 760px; margin: 0 auto; min-height: 100dvh; background: var(--bg); padding-bottom: 24px; }
+.top { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+       padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: var(--teal); color: var(--paper); }
+.top h1 { margin: 0; font-size: 20px; }
+.top p { margin: 0; font-size: 14px; color: #C9E1E4; }
+.copy { min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1px solid #C9E1E4; background: transparent;
+        color: var(--paper); font: inherit; font-size: 14px; cursor: pointer; }
+.summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px 16px; background: var(--paper);
+           border-bottom: 2px dashed var(--line); }
+.summary div { display: flex; flex-direction: column; }
+.summary strong { font-size: 18px; font-variant-numeric: tabular-nums; }
+.label, .hint { color: var(--muted); font-size: 13px; font-weight: 400; }
+.status { margin: 8px 16px 0; color: var(--muted); min-height: 1.5em; }
+.status.error { color: var(--error); }
+.panel { margin: 12px; padding: 14px 16px; background: var(--paper); border-radius: var(--radius); border: 1px solid var(--line); }
+.panel h2 { margin: 0 0 8px; font-size: 17px; }
+.owner { border-color: var(--orange); }
+label { display: block; margin-top: 10px; font-size: 14px; }
+input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; font: inherit; }
+input:focus-visible, button:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+button { min-height: 44px; padding: 10px 16px; border-radius: 12px; font: inherit; cursor: pointer; }
+.primary { margin-top: 12px; background: var(--teal); color: var(--paper); border: 0; }
+.ghost { margin-top: 12px; background: var(--teal-soft); color: var(--teal); border: 0; }
+.danger { background: var(--orange); color: var(--ink); border: 0; font-weight: 600; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.member { padding: 8px 0; border-bottom: 1px dashed var(--line); }
+.member:last-child { border-bottom: 0; }
+.member-head { display: flex; justify-content: space-between; font-weight: 600; }
+.member.mine .member-head::after { content: none; }
+.you { color: var(--teal); font-size: 13px; font-weight: 400; margin-left: 6px; }
+.line { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; font-size: 15px; }
+.sum { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.del { min-height: 36px; padding: 4px 10px; border: 1px solid var(--line); background: var(--paper); color: var(--muted); }
+.menu { list-style: none; margin: 8px 0 0; padding: 0; }
+.dish { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.dish .name { font-weight: 600; }
+.dish .meta { grid-column: 1; color: var(--muted); font-size: 13px; }
+.dish .add { grid-row: 1 / span 2; grid-column: 2; align-self: center; background: var(--teal); color: var(--paper); border: 0; }
+.dish.no { opacity: 0.6; }
+.dish.no .add { background: var(--line); color: var(--ink); }
+.demo-note { margin: 16px; color: var(--muted); font-size: 13px; text-align: center; }
+@media (prefers-reduced-motion: no-preference) { button { transition: opacity 0.15s; } }

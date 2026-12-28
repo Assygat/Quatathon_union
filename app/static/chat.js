@@ -43,6 +43,37 @@
   function money(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " ₸"; }
 
   // Карточка-чек: те же данные, что в тексте для WhatsApp, цены справа
+  // Ссылки в ответе бота (общий стол): кликабельные и с кнопкой «Скопировать». Только наш сайт.
+  function withLinks(div, text) {
+    var re = /(https?:\/\/[^\s]+|\/table\/[A-Za-z0-9_#=-]+)/g, last = 0, m;
+    while ((m = re.exec(text))) {
+      div.appendChild(document.createTextNode(text.slice(last, m.index)));
+      var href = m[1];
+      var url;
+      try { url = new URL(href, location.origin); } catch (e) { url = null; }
+      if (url && url.origin === location.origin || url && /\/table\//.test(url.pathname)) {
+        var a = el("a", "msg-link", href);
+        a.href = url.href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        div.appendChild(a);
+        var copy = el("button", "copy-link", "Скопировать");
+        copy.type = "button";
+        copy.addEventListener("click", (function (u, b) {
+          return function () {
+            if (navigator.clipboard) navigator.clipboard.writeText(u).then(function () { b.textContent = "Скопировано"; });
+            else prompt("Скопируйте ссылку:", u);
+          };
+        })(url.href, copy));
+        div.appendChild(copy);
+      } else {
+        div.appendChild(document.createTextNode(href));
+      }
+      last = re.lastIndex;
+    }
+    div.appendChild(document.createTextNode(text.slice(last)));
+  }
+
   function receiptCard(c) {
     var box = el("div", "card");
     var head = el("div", "card-head");
@@ -50,7 +81,20 @@
     head.appendChild(el("div", "card-rest", c.restaurant));
     box.appendChild(head);
     var list = el("ul", "card-items");
-    c.items.forEach(function (it) {
+    (c.groups || []).forEach(function (g) {          // общий стол: имя и сумма человека, под ним его блюда
+      var head = el("li", "card-group");
+      head.appendChild(el("span", "card-name", g.name));
+      head.appendChild(el("span", "card-sum", money(g.sum)));
+      list.appendChild(head);
+      g.items.forEach(function (it) {
+        var li = el("li", "card-item");
+        li.appendChild(el("span", "card-name", it.name));
+        li.appendChild(el("span", "card-qty", "×" + it.qty));
+        li.appendChild(el("span", "card-sum", money(it.sum)));
+        list.appendChild(li);
+      });
+    });
+    (c.groups && c.groups.length ? [] : c.items).forEach(function (it) {
       var li = el("li", "card-item");
       li.appendChild(el("span", "card-name", it.name));
       li.appendChild(el("span", "card-qty", "×" + it.qty));
@@ -85,6 +129,8 @@
       if (item.card.before) div.appendChild(el("p", "card-before", plain(item.card.before)));
       div.appendChild(receiptCard(item.card.card));
       if (item.card.after) div.appendChild(el("p", "card-after", plain(item.card.after)));
+    } else if (item.who === "bot" && /(https?:\/\/[^\s]+|\/table\/[A-Za-z0-9_-]+)/.test(item.text || "")) {
+      withLinks(div, plain(item.text));
     } else {
       div.textContent = plain(item.text);
     }

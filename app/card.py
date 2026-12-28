@@ -31,6 +31,7 @@ class Card:
     comments: list[str] = field(default_factory=list)   # «✓ Учёл: …», «Осталось из бюджета: …»
     info: list[tuple[str, str]] = field(default_factory=list)   # («Доставка», «по городу, бесплатно»)
     labels: dict[str, str] = field(default_factory=dict)        # id блюда → для кого («для вас»)
+    groups: list[tuple[str, list[tuple[Dish, int]]]] = field(default_factory=list)   # «Общий стол»: блюда по людям
 
     @property
     def total(self) -> int:
@@ -45,9 +46,14 @@ class Card:
     def text(self) -> str:
         """Текст для WhatsApp. *жирный* — разметка WhatsApp, веб-чат звёздочки не показывает."""
         blocks = [f"*{self.title}*\n{self.restaurant}", SEP]
-        blocks.append("\n\n".join(f"{d.name}  ×{q}\n{money(d.price * q)}"
-                                  + (f"\n{self.labels[d.id]}" if self.labels.get(d.id) else "")
-                                  for d, q in self.lines))
+        if self.groups:      # общий стол: сначала имя и сумма человека, под ним его блюда
+            blocks.append("\n\n".join(f"{name} · {money(sum(d.price * q for d, q in lines))}\n"
+                                      + "\n".join(f"{d.name}  ×{q}\n{money(d.price * q)}" for d, q in lines)
+                                      for name, lines in self.groups))
+        else:
+            blocks.append("\n\n".join(f"{d.name}  ×{q}\n{money(d.price * q)}"
+                                      + (f"\n{self.labels[d.id]}" if self.labels.get(d.id) else "")
+                                      for d, q in self.lines))
         blocks.append(SEP)
         blocks.append("\n".join(x for x in (f"*{t(self.lang, 'card_total', total=money(self.total))}*",
                                             self.people_line()) if x))
@@ -68,6 +74,9 @@ class Card:
             "total": self.total,
             "total_text": t(self.lang, "card_total", total=_plain(self.total)),
             "people": self.people_line(),
+            "groups": [{"name": name, "sum": sum(d.price * q for d, q in lines),
+                        "items": [{"name": d.name, "qty": q, "price": d.price, "sum": d.price * q} for d, q in lines]}
+                       for name, lines in self.groups],
             "comments": [c for c in self.comments if c],
             "info": [{"label": label, "value": value} for label, value in self.info if value],
         }

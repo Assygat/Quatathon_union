@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import db, receipts, site
+from app import db, receipts, site, table_page
 from app.channels import meta, twilio, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -31,6 +31,7 @@ app.include_router(twilio.router)    # выключен, пока TWILIO_AUTH_TO
 app.include_router(web.router)
 app.include_router(receipts.router)
 app.include_router(site.router)
+app.include_router(table_page.router)     # «Общий стол» /table/<код>
 
 
 @app.get("/health")
