@@ -11,6 +11,7 @@
 | Веб-чат: тот же бот, что в WhatsApp | `<адрес сервера>/chat` (корень `/` ведёт туда же) |
 | Меню всех 8 ресторанов, 763 позиции | `<адрес сервера>/menu` |
 | Панель менеджера ресторана | `<адрес сервера>/panel`, вход по паролю `PANEL_PASSWORD` |
+| Политика конфиденциальности и условия (нужны Meta) | `<адрес сервера>/privacy`, `<адрес сервера>/terms` |
 | Проверка, что сервер жив | `<адрес сервера>/health` → `{"status": "ok"}` |
 
 Для начала напишите в чат, например:
@@ -106,6 +107,7 @@ sh start.sh
 - **Теги блюд** (`menu-tags/menu_tags.json`): собраны нашим скриптом `menu-tags/build_tags.py` по словам из описаний и проверены выборочно. Кухней они не подтверждены.
 - **Медицинские столы №1-10** (`diets/diets.json`): сверены по двум источникам, https://cmd74.ru/lechebnye-stoly-diety/ и https://klinika-innomed.ru/pacientam/articles/lechebnye_stoly_diety/. Оценки блюд по столам (`diets/diet_tags.json`) получены скриптом `diets/build_diets.py`.
 - **Шаблоны ответов** (`app/templates.py`) и **оформление страниц** написаны командой. Чужие шаблоны, интерфейс и логотип WhatsApp, логотип MK Family, фото блюд с чужих сайтов, бренды банков не используются.
+- **Иконка проекта:** `docs/app-icon.png`; из неё сделаны `favicon.ico`, `favicon-32.png` и `apple-touch-icon.png` в `app/static/`.
 - **Шрифт Onest:** The Onest Project Authors, лицензия SIL Open Font License 1.1 (`receipt/fonts/OFL-Onest.txt`).
 - **Библиотеки:** FastAPI, Uvicorn, httpx, Pillow (картинка чека), segno (QR-код), python-dotenv, pytest. Полный список в `requirements.txt`.
 - **Внешние сервисы:** Google Gemini (разбор сообщений), WhatsApp Cloud API от Meta. Ссылки на отзывы ведут в 2ГИС и Google Maps.

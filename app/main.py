@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app import db, panel, pay_page, receipts, site, table_page
+from app import db, legal, panel, pay_page, receipts, site, table_page
 from app.channels import meta, twilio, web
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -34,6 +34,7 @@ app.include_router(receipts.router)
 app.include_router(site.router)
 app.include_router(table_page.router)     # «Общий стол» /table/<код>
 app.include_router(panel.router)          # панель менеджера /panel (нужен PANEL_PASSWORD)
+app.include_router(legal.router)          # /privacy и /terms: нужны Meta для публикации
 app.include_router(pay_page.router)       # имитация оплаты /pay/<код>, деньги не списываются
 
 

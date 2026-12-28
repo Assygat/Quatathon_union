@@ -163,6 +163,32 @@ def chat_js() -> FileResponse:
     return _static("chat.js", "text/javascript; charset=utf-8")
 
 
+# Иконка сайта (из docs/app-icon.png): вкладка браузера и ярлык на телефоне, одна на все страницы
+ICONS = {"favicon.ico": "image/x-icon", "favicon-32.png": "image/png", "apple-touch-icon.png": "image/png"}
+ICON_LINKS = ('<link rel="icon" href="/favicon.ico" sizes="any">'
+              '<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">'
+              '<link rel="apple-touch-icon" href="/apple-touch-icon.png">')
+
+
+def _icon(name: str) -> FileResponse:
+    return FileResponse(STATIC / name, media_type=ICONS[name], headers={"Cache-Control": "public, max-age=86400"})
+
+
+@router.get("/favicon.ico", include_in_schema=False)
+def favicon() -> FileResponse:
+    return _icon("favicon.ico")
+
+
+@router.get("/favicon-32.png", include_in_schema=False)
+def favicon_png() -> FileResponse:
+    return _icon("favicon-32.png")
+
+
+@router.get("/apple-touch-icon.png", include_in_schema=False)
+def apple_icon() -> FileResponse:
+    return _icon("apple-touch-icon.png")
+
+
 @router.get("/chat/static/onest.ttf", include_in_schema=False)
 def chat_font() -> FileResponse:
     return FileResponse(FONT, media_type="font/ttf")
