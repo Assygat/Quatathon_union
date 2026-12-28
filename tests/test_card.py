@@ -64,7 +64,7 @@ def test_set_is_a_receipt_in_fixed_order():
 def test_whatsapp_gets_numbered_options_each_on_own_line():
     reply = Guest()(CASE)
     tail = reply.whatsapp_text.split("\n")[-6:]
-    assert tail[:5] == ["1 - Доставка", "2 - Самовывоз", "3 - Дешевле", "4 - Сытнее", "5 - Заменить блюдо"]
+    assert tail[-2:] == ["1 - Подходит", "2 - Поменять"]          # кнопки в два шага (CLAUDE.md 5.1)
 
 
 @pytest.mark.parametrize("text", ["привет", "сколько стоит доставка за город?", "позовите человека", "есть бонусы?"])
@@ -182,7 +182,8 @@ def test_final_order_lines_and_change_address():
     r = g("ул. Абая 10, по городу, к 19:00, наличные, нет")
     lines = r.text.splitlines()
     assert "Доставка: по городу, от 600 ₸, точную цену назовёт оператор" in lines
-    assert "Адрес: ул. Абая 10" in lines and "Время: сегодня в 19:00" in lines and "Оплата: наличные" in lines
+    assert "Адрес: ул. Абая 10" in lines and "Время: сегодня в 19:00" in lines and "Оплата: карта (имитация)" in lines
+    assert lines[0] == "Оплата только картой (имитация): наличные курьер не принимает."
     assert lines[-1] == "Адрес верный?"
     assert [label for label, _ in r.options] == ["Всё верно", "Изменить адрес", "Изменить заказ"]
     r = g("изменить адрес")
@@ -199,7 +200,9 @@ def test_change_order_goes_back_to_the_set():
     g("самовывоз")
     g("к 19:00, наличные, нет")
     r = g("изменить заказ")
-    assert g.state.status == "proposed" and "*Ваш набор*" in r.text and "Дешевле" in [lb for lb, _ in r.options]
+    assert g.state.status == "proposed" and "*Ваш набор*" in r.text and "Поменять" in [lb for lb, _ in r.options]
+    r = g("поменять")
+    assert [lb for lb, _ in r.options][:3] == ["Дешевле", "Сытнее", "Заменить блюдо"]
 
 
 def test_operator_note_only_once_per_order():

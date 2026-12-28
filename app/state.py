@@ -33,7 +33,7 @@ class DialogState:
     address: str | None = None
     time: str | None = None             # ISO-время получения
     suggested_time: str | None = None   # предложили ближайшее реальное время, ждём «да»
-    payment: str | None = None
+    payment: str | None = "card"        # только карта (имитация), наличные не принимаем (CLAUDE.md 7.9)
     branch: str | None = None           # адрес филиала для самовывоза
     status: str = "new"                 # new → proposed → method → details → confirm → done / operator
     upsell_offer: str | None = None     # id предложенной допродажи, ждём ответа
@@ -60,6 +60,8 @@ class DialogState:
     profile_loaded: bool = False
     profile_offer: dict | None = None   # спросили «запомнить?», ждём ответа
     operator_noted: bool = False        # «состав уточнит оператор» уже сказали в этом заказе
+    set_step: str | None = None         # кнопки под набором: None → «Подходит/Поменять», "method", "change"
+    cancel_pending: int | None = None   # спросили «Точно отменить заказ №…?», ждём ответа
 
     def to_dict(self) -> dict:
         return asdict(self)

@@ -1,5 +1,6 @@
 """Панель менеджера, статусы заказа, уведомления гостю, оценка (CLAUDE.md 7.8)."""
 
+import json
 import re
 import sys
 import threading
@@ -57,14 +58,25 @@ def delivery_order(user="guest", pay="картой", channel="test") -> int:
     return g.state.order_id
 
 
+def old_cash(order_id: int) -> int:
+    """Заказ с наличными, как до 28.12: такие старые заказы панель должна вести до конца."""
+    with storage._connect() as con:
+        payload = json.loads(con.execute("SELECT payload FROM orders WHERE id = ?", (order_id,)).fetchone()[0])
+        payload["payment"] = "cash"
+        con.execute("UPDATE orders SET payload = ? WHERE id = ?", (json.dumps(payload, ensure_ascii=False), order_id))
+    with orders._db() as con:
+        con.execute("UPDATE order_flow SET payment = 'cash' WHERE order_id = ?", (order_id,))
+    return order_id
+
+
 def pickup_order(user="guest2", text="донер из курицы 1 шт", pay="наличные") -> int:
     g = Guest(user)
     g(text)
     g("самовывоз")
-    g(f"как можно скорее, {pay}, нет")
+    g("как можно скорее, нет")
     g("да")
     assert g.state.status == "done", g.last.text
-    return g.state.order_id
+    return old_cash(g.state.order_id) if pay == "наличные" else g.state.order_id
 
 
 def client(login=True) -> TestClient:
@@ -195,7 +207,7 @@ def test_web_chat_polls_notices(monkeypatch):
     oid = DialogState.from_dict(storage.load_state(user)).order_id
     orders.advance(oid, "accepted")
     notices = c.get("/chat/api/updates").json()["notices"]
-    assert len(notices) == 1 and "К оплате при получении: 2 890 ₸, наличными" in notices[0]["text"]
+    assert len(notices) == 1 and "К оплате 2 890 ₸" in notices[0]["text"] and "/pay/" in notices[0]["text"]
     assert c.get("/chat/api/updates").json()["notices"] == []
 
 

@@ -3,6 +3,10 @@
     new ─► accepted ─► paid ─► cooking ─► delivering ─► completed
      │        │  └─(наличные)──►┘   └──► ready ──────►┘
      └────────┴──────┴─► rejected (с причиной, только до готовки)
+     └─► cancelled: гость отменил сам, пока заказ новый (CLAUDE.md 7.9)
+
+- Отмена после принятия (accepted, paid): гость только просит, в заказе ставится cancel_req.
+  Менеджер решает: «Отклонить» (гостю «отменён по вашей просьбе») или «Оставить в силе».
 
 - Заказ попадает сюда сразу после «да» гостя (engine.handle_reply), статус «new».
 - Менеджер в панели (app/panel.py) двигает статус только на один шаг вперёд.
@@ -36,11 +40,13 @@ from app.templates import money, t
 
 log = logging.getLogger("quatathon.orders")
 
-NEW, ACCEPTED, PAID, COOKING, DELIVERING, READY, COMPLETED, REJECTED = (
-    "new", "accepted", "paid", "cooking", "delivering", "ready", "completed", "rejected")
-STATUSES = (NEW, ACCEPTED, PAID, COOKING, DELIVERING, READY, COMPLETED, REJECTED)
+NEW, ACCEPTED, PAID, COOKING, DELIVERING, READY, COMPLETED, REJECTED, CANCELLED = (
+    "new", "accepted", "paid", "cooking", "delivering", "ready", "completed", "rejected", "cancelled")
+STATUSES = (NEW, ACCEPTED, PAID, COOKING, DELIVERING, READY, COMPLETED, REJECTED, CANCELLED)
+CLOSED = (REJECTED, CANCELLED)       # в выручку и популярные блюда не идут
 LABELS = {NEW: "Новый", ACCEPTED: "Принят", PAID: "Оплачен", COOKING: "Готовится", DELIVERING: "В пути",
-          READY: "Готов к выдаче", COMPLETED: "Выполнен", REJECTED: "Отклонён"}
+          READY: "Готов к выдаче", COMPLETED: "Выполнен", REJECTED: "Отклонён",
+          CANCELLED: "Отменён гостем"}
 # кнопка панели: что делает следующий шаг
 ACTIONS = {ACCEPTED: "Принять", COOKING: "Начать готовить", DELIVERING: "Передать курьеру",
            READY: "Готов к выдаче", COMPLETED: "Выполнен", REJECTED: "Отклонить"}
@@ -52,7 +58,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS order_flow (
     order_id INTEGER PRIMARY KEY, user_id TEXT, channel TEXT, restaurant TEXT, method TEXT, payment TEXT,
     ready_at TEXT, created_at TEXT, status TEXT NOT NULL, fee INTEGER, reason TEXT, pay_token TEXT UNIQUE,
-    paid_at TEXT, updated_at TEXT, history TEXT, rating INTEGER, comment TEXT, rated_at TEXT
+    paid_at TEXT, updated_at TEXT, history TEXT, rating INTEGER, comment TEXT, rated_at TEXT, cancel_req TEXT
 );
 CREATE INDEX IF NOT EXISTS order_flow_rest ON order_flow (restaurant, status);
 CREATE TABLE IF NOT EXISTS notifications (
@@ -89,6 +95,8 @@ def _db():
     """Соединение с рабочей базой (data/runtime.db) и таблицами этого модуля."""
     with storage._connect() as con:
         con.executescript(SCHEMA)
+        if "cancel_req" not in {r[1] for r in con.execute("PRAGMA table_info(order_flow)")}:
+            con.execute("ALTER TABLE order_flow ADD COLUMN cancel_req TEXT")   # база до 28.12
         yield con
 
 
@@ -155,6 +163,9 @@ def advance(order_id: int, to: str, *, fee: int | None = None, reason: str = "",
             if row["payment"] == "card":
                 sets.append("pay_token = ?")
                 args.append(secrets.token_urlsafe(16))
+        declined = bool(row.get("cancel_req")) and to != REJECTED
+        if declined:          # менеджер пошёл дальше: просьбу гостя об отмене он отклонил
+            sets.append("cancel_req = NULL")
         if to == REJECTED:
             reason = re.sub(r"\s+", " ", reason or "").strip()[:MAX_REASON]
             if not reason:
@@ -170,7 +181,46 @@ def advance(order_id: int, to: str, *, fee: int | None = None, reason: str = "",
         if cur.rowcount != 1:
             raise OrderError("wrong_step", "Статус уже изменили. Обновите страницу.")
         row = _row(con, order_id)
+    if declined:
+        _send(row, order, t(order.get("lang") or "ru", "st_cancel_declined", number=f"{order_id:04d}"), [])
     _notify(row, order)
+    return row
+
+
+def cancel(order_id: int, user_id: str) -> bool:
+    """Гость отменяет сам: только свой заказ и только пока менеджер его не принял."""
+    with _db() as con:
+        row = _row(con, order_id)
+        if not row or row["user_id"] != user_id:
+            return False
+        history = json.loads(row["history"] or "[]") + [[CANCELLED, _stamp()]]
+        cur = con.execute("UPDATE order_flow SET status = ?, updated_at = ?, history = ? "
+                          "WHERE order_id = ? AND status = ?", (CANCELLED, _stamp(), json.dumps(history), order_id, NEW))
+        return cur.rowcount == 1
+
+
+def request_cancel(order_id: int, user_id: str) -> bool:
+    """Принятый заказ гость отменить не может, только попросить. True — просьба новая."""
+    with _db() as con:
+        cur = con.execute("UPDATE order_flow SET cancel_req = ?, updated_at = ? WHERE order_id = ? AND user_id = ? "
+                          "AND status IN (?, ?) AND cancel_req IS NULL",
+                          (_stamp(), _stamp(), order_id, user_id, ACCEPTED, PAID))
+        return cur.rowcount == 1
+
+
+def keep(order_id: int, restaurant: str | None = None) -> dict:
+    """Менеджер оставляет заказ в силе: просьба об отмене снята, гостю одна строка."""
+    order = storage.get_order(order_id)
+    with _db() as con:
+        row = _row(con, order_id)
+        if not row or not order or (restaurant and row["restaurant"] != restaurant):
+            raise OrderError("not_found", "Заказ не найден.", 404)
+        cur = con.execute("UPDATE order_flow SET cancel_req = NULL, updated_at = ? WHERE order_id = ? "
+                          "AND cancel_req IS NOT NULL", (_stamp(), order_id))
+        if cur.rowcount != 1:
+            raise OrderError("no_request", "Просьбы об отмене уже нет. Обновите страницу.")
+        row = _row(con, order_id)
+    _send(row, order, t(order.get("lang") or "ru", "st_cancel_declined", number=f"{order_id:04d}"), [])
     return row
 
 
@@ -276,6 +326,8 @@ def _texts(row: dict, order: dict) -> tuple[str, list[tuple[str, str]]]:
         return t(lang, "st_ready", number=number, restaurant=row["restaurant"], branch=order.get("branch") or ""), []
     if s == COMPLETED:
         return t(lang, "st_completed", number=number), [(str(n), str(n)) for n in range(5, 0, -1)]
+    if s == REJECTED and row.get("cancel_req"):
+        return t(lang, "st_cancelled", number=number), []
     if s == REJECTED:
         return t(lang, "st_rejected", number=number, reason=row.get("reason") or ""), []
     return "", []
@@ -292,6 +344,13 @@ def _notify(row: dict, order: dict | None) -> None:
     if problems:      # сумма или ресторан не сошлись с записью заказа: без сумм, только номер и статус
         log.error("guard остановил уведомление по заказу №%04d: %s", row["order_id"], "; ".join(problems))
         text = t(order.get("lang") or "ru", "st_generic", number=f"{row['order_id']:04d}", status=LABELS[row["status"]])
+    _send(row, order, text, options)
+
+
+def _send(row: dict, order: dict | None, text: str, options: list[tuple[str, str]]) -> None:
+    """Уведомление гостю: сразу в канал, если он умеет, иначе ждёт следующего ответа или опроса веб-чата."""
+    if not order or not row.get("user_id") or not text:
+        return
     with _db() as con:
         nid = con.execute("INSERT INTO notifications (user_id, order_id, at, text, options) VALUES (?,?,?,?,?)",
                           (row["user_id"], row["order_id"], _stamp(), text, json.dumps(options))).lastrowid

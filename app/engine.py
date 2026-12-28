@@ -813,7 +813,7 @@ def _propose(state: DialogState, at: datetime, user_id: str, notes: list[str], u
         state.status = "details"
         question = _details_step(state, None, _detail_text(text), at, user_id, entering=True)
     else:
-        state.status = "proposed"
+        state.status, state.set_step = "proposed", None
         question = "" if state.diet_question else t(lang, "q_set")   # сначала ответ про номер стола
     return _blocks(why, card_text, _join(*after), question)
 
@@ -951,6 +951,7 @@ def _want_notes(state: DialogState, best: planner.Plan) -> list[str]:
 # Одна причина про время на ответ: точная проверка (часы ресторана) важнее общей «быстрее 60 минут»
 _SOON_NOTE: ContextVar[str] = ContextVar("soon_note", default="")
 _TIME_PROBLEM: ContextVar[bool] = ContextVar("time_problem", default=False)
+_CASH_NOTE: ContextVar[str] = ContextVar("cash_note", default="")   # «наличными»: курьер берёт только карту
 
 
 def _check_time(state: DialogState, at: datetime) -> str | None:
@@ -977,7 +978,7 @@ def _absorb(state: DialogState, found: dict, at: datetime) -> list[str]:
     """Записывает в состояние адрес, зону, время, оплату и ответы «да/нет»."""
     problems = []
     if found["payment"]:
-        state.payment = found["payment"]
+        state.payment = "card"      # «наличными»: курьер берёт только карту, об этом скажет respond
     if found["zone"]:
         state.zone = found["zone"]
     elif found["choice"] in (1, 2) and "zone_hint" in state.asked and state.zone is None:
@@ -1021,8 +1022,6 @@ def _missing(state: DialogState, at: datetime) -> list[str]:
             items.append(t(lang, "m_zone"))
     if not state.time and not state.suggested_time:
         items.append(t(lang, "m_time", slot=_slot_text(state, r, state.method, at)))
-    if not state.payment:
-        items.append(t(lang, "m_payment"))
     return items
 
 
@@ -1042,7 +1041,7 @@ def _order_card(state: DialogState, at: datetime, title: str) -> str:
     else:
         info.append((t(lang, "i_pickup"), f"{r}, {state.branch or _address(r)}"))
     info.append((t(lang, "i_time"), _when(datetime.fromisoformat(state.time), at, lang)))
-    info.append((t(lang, "i_payment"), t(lang, state.payment)))
+    info.append((t(lang, "i_payment"), t(lang, "card")))
     return card.render(card.Card(title, r, lines, state.people or 1, lang,
                                  comments=_comments(state, lines, final=True), info=info,
                                  labels=_labels(state, lines), groups=_groups(state)))
@@ -1058,6 +1057,7 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
     if problem:
         state.status = "details"
         return problem
+    state.payment = "card"             # наличные не принимаем (CLAUDE.md 7.9)
     r = _restaurant_of(state.cart)
     total = _total(state.cart)
     free = state.method != DELIVERY or delivery.quote(total, state.zone).free
@@ -1119,7 +1119,7 @@ def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime,
     if state.status == "confirm" and not entering and p and "change_order" in p.intents and state.table_groups:
         return _join(t(lang, "table_locked"), _summary(state, at))
     if state.status == "confirm" and not entering and p and "change_order" in p.intents:
-        state.status = "proposed"
+        state.status, state.set_step = "proposed", None
         return _blocks(_set_card(state, _lines(state.cart), []), t(lang, "q_set"))
     if state.status == "confirm" and not entering and not _has_details(found):
         if p and p.yes is True:
@@ -1157,7 +1157,7 @@ def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime,
 
     missing = _missing(state, at)
     if missing or state.suggested_time:
-        if entering and not _has_details(found) and not (state.time or state.payment or state.address):
+        if entering and not _has_details(found) and not (state.time or state.address):
             slot = _slot_text(state, r, state.method, at)
             if state.method == DELIVERY:
                 ask = t(lang, "details_delivery", slot=slot)
@@ -1190,6 +1190,7 @@ def _after_rebuild(state: DialogState, at: datetime, user_id: str) -> str:
         state.status = "confirm"
         q = "q_address" if state.method == DELIVERY else "q_pickup"
         return t(state.lang, q)
+    state.set_step = None
     return t(state.lang, "q_set")
 
 
@@ -1262,14 +1263,17 @@ def _rebuild(state: DialogState, kind: str, text: str, at: datetime, user_id: st
 def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     """Ответ гостю. Вопрос «Врач назвал номер стола?» идёт в конце любого ответа, пока гость не ответил:
     длинное сообщение разбираем целиком, одна тема не отменяет остальные."""
-    soon, problem = _SOON_NOTE.set(""), _TIME_PROBLEM.set(False)
+    soon, problem, cash = _SOON_NOTE.set(""), _TIME_PROBLEM.set(False), _CASH_NOTE.set("")
     try:
         reply = _respond(state, msg, at)
         if _SOON_NOTE.get() and _TIME_PROBLEM.get():
             reply = re.sub(r"\n*" + re.escape(_SOON_NOTE.get()), "", reply, count=1).strip()
+        if _CASH_NOTE.get() and _CASH_NOTE.get() not in reply:
+            reply = _join(_CASH_NOTE.get(), reply)
     finally:
         _SOON_NOTE.reset(soon)
         _TIME_PROBLEM.reset(problem)
+        _CASH_NOTE.reset(cash)
     if state.diet_question:
         question = t(state.lang, "ask_table", who=_who_q(state))
         if question not in reply:
@@ -1349,6 +1353,12 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if len(re.findall(r"\w+", text)) >= 2:
         state.lang = lang_guess
     lang = state.lang
+
+    if whole.payment == "cash" or p.payment == "cash":
+        _CASH_NOTE.set(t(lang, "cash_only"))
+    cancel = _cancel_flow(state, p, text, msg.user_id)
+    if cancel is not None:
+        return cancel
 
     if "profile_forget" in p.intents:
         return _forget(state, msg.user_id)
@@ -1483,11 +1493,16 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if state.status in ("details", "confirm") and not changed:
         return _join(*notes, _details_step(state, p, text, at, msg.user_id))
     if state.status == "proposed" and not changed:
-        method = p.method or {1: DELIVERY, 2: PICKUP}.get(p.choice)
+        # «доставка» работает на любом шаге; цифра — только после «Подходит» (там 1 - доставка, 2 - самовывоз)
+        method = p.method or ({1: DELIVERY, 2: PICKUP}.get(p.choice) if state.set_step == "method" else None)
         if method:
-            state.method = method
+            state.method, state.set_step = method, None
             state.status = "details"
             return _join(*notes, _details_step(state, p, text, at, msg.user_id, entering=True))
+        if not state.table_groups and ({"change_set", "change_order"} & p.intents or p.yes is False):
+            state.set_step = "change"          # «Поменять» → «Дешевле / Сытнее / Заменить блюдо»
+            return _join(*notes, t(lang, "set_change"))
+        state.set_step = "method"              # «Подходит» (и всё непонятное) → «Доставка / Самовывоз»
         return _join(*notes, t(lang, "ask_method"))
 
     if state.want or state.choosing or p.items:
@@ -1513,6 +1528,87 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if question:
         return question
     return _propose(state, at, msg.user_id, notes, updated=had_cart, text=text)
+
+
+# --- отмена и изменение заказа (CLAUDE.md 7.9) -------------------------------
+
+CANCEL_WORD = re.compile(r"\s*(?:отмен\w*|бас тарт\w*)\s*")
+
+
+def _cancel_flow(state: DialogState, p: Parsed, text: str, user_id: str) -> str | None:
+    """«Отмени заказ», «изменить заказ». None — сообщение не про это, разбираем дальше как обычно."""
+    lang = state.lang
+    bare = bool(CANCEL_WORD.fullmatch(norm(text)))
+    wants_cancel = "cancel_order" in p.intents or bare
+    if state.cancel_pending:
+        number, state.cancel_pending = state.cancel_pending, None
+        if p.yes is True or bare:                  # «да, отменить»
+            return _cancel(state, number, user_id, confirmed=True)
+        if p.yes is False and "cancel_order" not in p.intents:
+            return t(lang, "cancel_kept", number=f"{number:04d}")
+    if state.status == "done" and state.order_id:
+        if wants_cancel:
+            return _cancel(state, state.order_id, user_id)
+        if {"change_order", "change_set"} & p.intents:
+            return _reopen(state, user_id)
+        return None
+    if "cancel_order" in p.intents:
+        if state.cart or state.want or state.status != "new":
+            _reset(state)                          # заказ ещё не передан: просто забываем черновик
+            state.lang = lang
+            return t(lang, "cancel_draft")
+        return t(lang, "cancel_none")
+    return None
+
+
+def _cancel(state: DialogState, number: int, user_id: str, confirmed: bool = False) -> str:
+    """Новый заказ гость отменяет сам (после «Точно?»), принятый — просьбой менеджеру, готовящийся — никак."""
+    lang, n = state.lang, f"{number:04d}"
+    row = orders.get(number)
+    status = row["status"] if row else None
+    if status == orders.NEW:
+        if not confirmed:
+            state.cancel_pending = number
+            state.once_options = [list(option(lang, "cancel_yes")), list(option(lang, "cancel_no"))]
+            return t(lang, "cancel_ask", number=n)
+        if orders.cancel(number, user_id):
+            log.info("Гость отменил заказ №%s", n)
+            return t(lang, "cancel_done", number=n)
+        row = orders.get(number)                   # менеджер успел принять: дальше как с принятым
+        status = row["status"] if row else None
+    if status in (orders.ACCEPTED, orders.PAID):
+        fresh = orders.request_cancel(number, user_id)
+        return t(lang, "cancel_requested" if fresh else "cancel_requested_again", number=n)
+    if status in (orders.COOKING, orders.DELIVERING, orders.READY):
+        state.once_options = [list(option(lang, "operator"))]
+        return t(lang, "cancel_late", number=n)
+    return t(lang, "cancel_none")
+
+
+def _reopen(state: DialogState, user_id: str) -> str:
+    """«Изменить заказ» до принятия: старый отменяем, корзина возвращается, гость правит и подтверждает заново."""
+    lang, number = state.lang, state.order_id
+    n = f"{number:04d}"
+    row = orders.get(number)
+    status = row["status"] if row else None
+    if status == orders.NEW and state.table_groups:
+        state.once_options = [list(option(lang, "cancel_order"))]
+        return t(lang, "change_table", number=n)
+    if status == orders.NEW and state.cart and orders.cancel(number, user_id):
+        log.info("Гость меняет заказ №%s: отменён, корзина вернулась в диалог", n)
+        state.order_id, state.status, state.set_step = None, "proposed", "change"
+        state.profile_offer = None
+        return _blocks(t(lang, "change_reopened", number=n), _set_card(state, _lines(state.cart), []),
+                       t(lang, "set_change"))
+    row = orders.get(number)
+    status = row["status"] if row else None
+    if status in (orders.ACCEPTED, orders.PAID):
+        state.once_options = [list(option(lang, "cancel_order")), list(option(lang, "operator"))]
+        return t(lang, "change_late", number=n)
+    if status in (orders.COOKING, orders.DELIVERING, orders.READY):
+        state.once_options = [list(option(lang, "operator"))]
+        return t(lang, "cancel_late", number=n)
+    return t(lang, "already_done", number=n) if status == orders.NEW else t(lang, "cancel_none")
 
 
 # --- «Общий стол» -----------------------------------------------------------
@@ -1784,9 +1880,15 @@ def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
                 [(t(state.lang, "btn_allergy_none"), "нет")], True
         return [(_label(d), _label(d)) for d in (menu.get(i) for i in state.choosing["ids"]) if d], True
     if state.status == "proposed":
-        keys = ["delivery", "pickup", "cheaper", "fuller", "replace"]
-        if state.spicy_ok is None and any(d.spicy for d, _ in _lines(state.cart)):
-            keys.append("no_spicy")
+        # два шага (CLAUDE.md 5.1): «Подходит / Поменять», потом получение или что поменять
+        if state.set_step == "method":
+            keys = ["delivery", "pickup"]
+        elif state.set_step == "change":
+            keys = ["cheaper", "fuller", "replace"]
+            if state.spicy_ok is None and any(d.spicy for d, _ in _lines(state.cart)):
+                keys.append("no_spicy")
+        else:
+            keys = ["fits", "change_set"]
     elif state.status == "details":
         if state.method == DELIVERY and not state.zone and "zone_hint" in state.asked:
             keys += ["city", "suburb"]           # вопрос «1 - по городу, 2 - за город» уже задан
@@ -1799,8 +1901,6 @@ def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
                 keys += ["city", "suburb"]
             if not state.time and not state.suggested_time:
                 keys.append("asap")
-            if not state.payment:
-                keys += ["cash", "card"]
     elif state.status == "confirm":
         keys = ["all_ok", "change_address", "change_order"] if state.method == DELIVERY else ["all_ok", "change_order"]
     elif state.status == "new" and "spicy" in state.asked and state.spicy_ok is None:

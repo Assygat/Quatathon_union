@@ -63,15 +63,20 @@ def test_every_button_text_is_understood_by_rules(lang, key):
 
 def test_buttons_follow_the_order():
     r = send(CASE)
-    assert labels(r)[:5] == ["Доставка", "Самовывоз", "Дешевле", "Сытнее", "Заменить блюдо"] and "Без острого" in labels(r)
+    assert labels(r) == ["Подходит", "Поменять"]                   # два шага (CLAUDE.md 5.1)
+    r = send("поменять")
+    assert labels(r) == ["Дешевле", "Сытнее", "Заменить блюдо", "Без острого"]
     r = send("без острого")
-    assert "Без острого" not in labels(r)
+    assert "Без острого" not in labels(r) and labels(r) == ["Подходит", "Поменять"]
+    r = send("подходит")
+    assert labels(r) == ["Доставка", "Самовывоз"]
     r = send("доставка")
     assert {"Да, добавить", "Нет, не надо"} <= set(labels(r))      # сначала один вопрос: допродажа
     r = send("нет")
-    assert {"По городу", "За город", "Как можно скорее", "Наличные", "Карта"} <= set(labels(r))
+    assert {"По городу", "За город", "Как можно скорее"} <= set(labels(r))
+    assert not {"Наличные", "Карта"} & set(labels(r))              # про оплату не спрашиваем: только карта
     for _, text in r.options:
-        if text in ("по городу", "как можно скорее", "наличные"):
+        if text in ("по городу", "как можно скорее"):
             r = send(text)
     assert state().status == "details"                              # адрес кнопкой не выбрать
     r = send("ул. Тестовая 10, кв 5")
@@ -89,6 +94,8 @@ def test_change_button_opens_question():
 
 def test_digit_means_button_from_last_answer():
     send(CASE)
+    send("1")                                                       # «Подходит»
+    assert state().set_step == "method" and state().method is None
     send("1")
     assert state().method == "delivery"
     r = send("2")                                                   # «Нет, не надо» на допродажу
@@ -105,7 +112,9 @@ def test_digit_is_people_when_question_is_about_people():
 def test_kazakh_guest_gets_kazakh_buttons():
     r = send("маган еки адамга бирдене керек, бес мын тенгеге дейин, ащы емес")
     assert state().lang == "kk"
-    assert labels(r)[:2] == ["Жеткізу", "Өзім алып кетемін"]
+    assert labels(r) == ["Ұнайды", "Өзгерту"]
+    r = send("ұнайды")
+    assert labels(r) == ["Жеткізу", "Өзім алып кетемін"]
 
 
 def test_whatsapp_numbers_options():
@@ -128,6 +137,6 @@ def test_twilio_sends_numbered_text(monkeypatch):
 def test_web_returns_buttons():
     c = TestClient(app)
     data = c.post("/chat/api/message", json={"text": CASE}).json()
-    assert {"label": "Доставка", "text": "доставка"} in data["options"]
+    assert {"label": "Подходит", "text": "подходит"} in data["options"]
     data = c.post("/chat/api/message", json={"text": "привет, как дела"}).json()
     assert isinstance(data["options"], list)

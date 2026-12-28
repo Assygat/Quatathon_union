@@ -228,6 +228,7 @@ def card(row: dict) -> dict | None:
         "reason": row["reason"], "rating": row["rating"], "comment": row["comment"],
         "next": [{"to": s, "label": orders.ACTIONS[s]} for s in orders.allowed(row)],
         "waiting_payment": row["status"] == orders.ACCEPTED and row["payment"] == "card",
+        "cancel_requested": bool(row.get("cancel_req")) and row["status"] in (orders.ACCEPTED, orders.PAID),
     }
 
 
@@ -258,12 +259,25 @@ def step(order_id: int, body: StepIn, request: Request, x_panel: str | None = He
     return _json({"order": card(row)})
 
 
+@router.post("/api/panel/orders/{order_id}/keep")
+def keep_order(order_id: int, request: Request, restaurant: str | None = None, x_panel: str | None = Header(default=None)):
+    """Гость просил отменить принятый заказ, менеджер оставляет его в силе."""
+    _auth(request)
+    _csrf(x_panel)
+    try:
+        row = orders.keep(order_id, restaurant=_restaurant(restaurant))
+    except orders.OrderError as e:
+        return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
+    log.info("Панель: заказ №%04d оставлен в силе", order_id)
+    return _json({"order": card(row)})
+
+
 # --- аналитика ---------------------------------------------------------------
 
 def stats(restaurant: str | None = None) -> dict:
     """Только настоящие данные из базы. Нет данных — пустые списки, ничего не придумываем."""
     rows = orders.rows(restaurant)
-    done = [(r, storage.get_order(r["order_id"])) for r in rows if r["status"] != orders.REJECTED]
+    done = [(r, storage.get_order(r["order_id"])) for r in rows if r["status"] not in orders.CLOSED]
     done = [(r, o) for r, o in done if o]
     revenue = sum(o["total"] for _, o in done)
     dishes: Counter = Counter()

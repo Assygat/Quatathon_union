@@ -57,7 +57,7 @@ def test_done_text_repeats_order_data():
     assert f"№{state.order_id:04d}" in text
     for dish, _ in [(menu.get(i), q) for i, q in state.cart]:
         assert dish.name in text
-    assert "ул. Тестовая 10" in text and "19:00" in text and "наличные" in text
+    assert "ул. Тестовая 10" in text and "19:00" in text and "Оплата: карта (имитация)" in text
 
 
 @pytest.mark.parametrize("messages", [CASE, PICKUP], ids=["delivery", "pickup"])
