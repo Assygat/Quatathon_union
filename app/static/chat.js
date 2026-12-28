@@ -264,6 +264,7 @@
   function setBusy(value) {
     busy = value;
     send.disabled = value;
+    if (clip) clip.disabled = value;
     if (mic && !recording) mic.disabled = value;
   }
 
@@ -392,6 +393,39 @@
       input.placeholder = "Говорите… нажмите микрофон, чтобы отправить";
     }).catch(function () {
       add({ who: "note", text: "Нет доступа к микрофону. Разрешите его в браузере или напишите текстом." }, false);
+    });
+  }
+
+  // --- фото еды: файл → /chat/api/photo, подпись из поля ввода. Фото нигде не сохраняется ---
+  var clip = document.getElementById("clip");
+  var photoFile = document.getElementById("photo-file");
+  var PHOTO_MAX = 5 * 1024 * 1024;
+  if (clip && photoFile) {
+    clip.addEventListener("click", function () { if (!busy) photoFile.click(); });
+    photoFile.addEventListener("change", function () {
+      var file = photoFile.files && photoFile.files[0];
+      photoFile.value = "";
+      if (!file || busy) return;
+      if (["image/jpeg", "image/png", "image/webp"].indexOf(file.type) < 0) {
+        add({ who: "note", text: "Это не фото. Подходят JPG, PNG и WebP до 5 МБ." }, false);
+        return;
+      }
+      if (file.size > PHOTO_MAX) {
+        add({ who: "note", text: "Фото больше 5 МБ. Пришлите поменьше или напишите словами." }, false);
+        return;
+      }
+      var caption = input.value.trim();
+      showExamples(false);
+      clearOptions();
+      add({ who: "guest", text: caption ? "Фото: " + caption : "Фото" });
+      input.value = "";
+      updateCounter();
+      exchange(fetch("/chat/api/photo", {
+        method: "POST",
+        headers: { "Content-Type": file.type, "X-Message-Id": newId(), "X-Caption": encodeURIComponent(caption) },
+        credentials: "same-origin",
+        body: file
+      }));
     });
   }
 

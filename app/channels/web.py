@@ -23,13 +23,14 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Request, Response
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from app import engine, orders, speech, storage
+from app import engine, orders, photo, speech, storage
 from app.channels.base import IncomingMessage, Media
 from app.templates import t
 
@@ -261,6 +262,41 @@ async def voice(request: Request, response: Response):
         return _no_store(JSONResponse({"reply": None, "duplicate": True}))
     msg = IncomingMessage("web", msg_id, uid, "", (Media("web:voice", kind, bytes(audio)),))
     del audio
+    reply = await run_in_threadpool(engine.handle_reply, msg)
+    _no_store(response)
+    return _payload(reply)
+
+
+@router.post("/chat/api/photo")
+async def photo_upload(request: Request, response: Response):
+    """Фото еды из веб-чата (кнопка со скрепкой): картинка в теле запроса, подпись в заголовке X-Caption.
+    Не сохраняем: байты живут только до ответа. Тип проверяем по первым байтам файла, а не по заголовку."""
+    sid, new = _session(request)
+    if not per_ip.allow(_client_ip(request)) or not per_session.allow(sid) or not per_voice.allow(sid):
+        return _too_fast()
+    bad = JSONResponse({"error": t("ru", "photo_bad_file")}, status_code=415)
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() not in photo.TYPES:
+        return bad
+    if int(request.headers.get("content-length") or 0) > photo.MAX_BYTES:
+        return JSONResponse({"error": t("ru", "photo_too_big")}, status_code=413)
+    image = bytearray()
+    async for chunk in request.stream():
+        image += chunk
+        if len(image) > photo.MAX_BYTES:
+            return JSONResponse({"error": t("ru", "photo_too_big")}, status_code=413)
+    kind = photo.sniff(bytes(image[:16]))
+    if kind is None:
+        return bad                                   # «фото.jpg», а внутри не картинка
+    if new:
+        _set_cookie(request, response, sid)
+    uid = user_id(sid)
+    raw_id = request.headers.get("x-message-id", "")
+    msg_id = raw_id if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_id) else secrets.token_hex(8)
+    if not storage.first_time(f"web:{uid}:{msg_id}", "web"):
+        return _no_store(JSONResponse({"reply": None, "duplicate": True}))
+    caption = " ".join(unquote(request.headers.get("x-caption", ""))[:engine.MAX_TEXT].split())
+    msg = IncomingMessage("web", msg_id, uid, caption, (Media("web:photo", kind, bytes(image), kind="photo"),))
+    del image
     reply = await run_in_threadpool(engine.handle_reply, msg)
     _no_store(response)
     return _payload(reply)

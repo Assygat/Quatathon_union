@@ -6,7 +6,7 @@
 
 import pytest
 
-from app import llm, speech
+from app import llm, photo, speech
 from app.config import PANEL_VARS
 
 
@@ -18,4 +18,5 @@ def no_real_ai(monkeypatch):
         monkeypatch.setenv(key, "")      # ключи Meta из .env в тестах не используются: сеть не трогаем
     monkeypatch.setattr(llm, "transport", None)
     monkeypatch.setattr(speech, "transport", None)
+    monkeypatch.setattr(photo, "transport", None)
     llm.reset_cooldown()

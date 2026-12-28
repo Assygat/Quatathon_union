@@ -228,7 +228,8 @@ def parse(payload: dict) -> list[tuple[str, IncomingMessage]]:
                 elif kind in ("audio", "image", "sticker", "video", "document"):
                     item = m.get(kind) or {}
                     text = item.get("caption", "")
-                    media = (Media("meta:" + item.get("id", ""), item.get("mime_type", "")),)
+                    media = (Media("meta:" + item.get("id", ""), item.get("mime_type", ""),
+                                   kind="photo" if kind == "image" else kind),)
                 found.append((wa_id, IncomingMessage("meta", mid, storage.hash_user(wa_id), text, media)))
     return found
 

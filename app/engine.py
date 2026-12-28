@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from app import (talk, card, db, delivery, diets, guard, hours, table, table_chat, llm, menu, orders, planner, profile,
-                 receipts, reviews, rules, speech, storage, upsell, userqueue, wants)
+                 photo, receipts, reviews, rules, speech, storage, upsell, userqueue, wants)
 from app.config import settings
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
@@ -511,6 +511,9 @@ PRICE_SAID = re.compile(r"(?<!\d)(?<!\d )(\d{1,2} ?\d{3}|\d{3})(?!\d)")
 
 def _auto_choice(state: DialogState, notes: list[str]) -> None:
     """Гость не выбрал из списка, а написал другое: берём первый вариант и честно говорим об этом."""
+    if state.choosing.get("photo"):     # варианты по фото: гость написал другое — фото забываем, первый не берём
+        _drop_photo(state)
+        return
     ch, state.choosing = state.choosing, None
     if ch["kind"] == "allergy":     # не ответил на «Точно добавить?»: без согласия не добавляем и говорим об этом
         dropped = [i for i in state.want if i.get("pending") in ch["ids"]]
@@ -1679,8 +1682,49 @@ def _voice(state: DialogState, media, user_id: str) -> tuple[str, str]:
     return t(lang, "voice_confirm", heard=heard.text.replace("₸", "тенге")), ""
 
 
+NOT_THAT = re.compile(r"^(?:не то|не тот|не та|не это|не похоже|другое|баска|бул емес|ол емес)\b")
+
+
+def _drop_photo(state: DialogState) -> None:
+    """«Не то» на варианты по фото: блюдо с фото убираем, остальной заказ не трогаем."""
+    ch, state.choosing = state.choosing, None
+    idx = (ch or {}).get("idx", -1)
+    if 0 <= idx < len(state.want) and state.want[idx].get("photo"):
+        state.want.pop(idx)
+
+
+def _photo(state: DialogState, media, caption: str, user_id: str) -> str:
+    """Фото еды: ИИ говорит только «что это», блюда и цены код находит в базе. Дальше обычный выбор:
+    кнопки «ресторан · цена» и «Не то», потом тот же путь, что у названного блюда (аллергия, часы, время)."""
+    lang = rules.parse(caption).lang if caption else state.lang
+    if state.status in ("details", "confirm"):
+        return t(lang, "photo_later")            # сначала доводим заказ: адрес и время пишут текстом
+    seen = photo.look(media, user_id)
+    state.ai_tokens += seen.tokens
+    found = photo.find(seen) if seen.ok else []
+    if not found:
+        return t(lang, "photo_unclear")
+    if state.status == "done":
+        _reset(state)
+    state.lang = lang
+    p = rules.parse(caption) if caption else Parsed(text="", lang=lang)
+    p.items, p.dish_words, p.remove, p.menu_cart = [], [], [], None    # блюдо даёт фото; из подписи — люди, бюджет
+    _apply(state, p)
+    if p.restaurant:
+        found = [d for d in found if d.restaurant == p.restaurant] or found
+    state.want.append({"key": None, "also": [], "said": seen.dish or found[0].name, "words": [], "qty": p.portions,
+                       "rest": None, "exact": [d.id for d in found], "photo": True})
+    state.choosing = {"kind": "dish", "idx": len(state.want) - 1, "ids": [d.id for d in found], "photo": True}
+    head = t(lang, "photo_found", what=seen.dish_acc if lang == "ru" else seen.dish) if photo.named(seen, found) \
+        else t(lang, "photo_found_any")
+    return _join(head, _dish_lines(found, numbered=True), t(lang, "photo_hint"))
+
+
 def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     text = (msg.text or "").strip()
+    picture = photo.photo_of(msg)
+    if picture is not None:                      # подпись к фото («такое на двоих, до 8000») тоже учитываем
+        return _photo(state, picture, text[:MAX_TEXT], msg.user_id)
     audio = speech.audio_of(msg) if not text else None
     if audio is not None:
         answer, text = _voice(state, audio, msg.user_id)
@@ -1702,6 +1746,9 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         return seat
     if re.fullmatch(r"\d", text) and 1 <= int(text) <= len(state.options):
         text = state.options[int(text) - 1]      # «2» в WhatsApp = вторая кнопка из прошлого ответа
+    if state.choosing and state.choosing.get("photo") and NOT_THAT.search(norm(text).strip()):
+        _drop_photo(state)
+        return t(state.lang, "photo_not_that")
     if state.voice_pending and audio is None:
         pending, state.voice_pending = state.voice_pending, ""
         said = rules.parse(text).yes
@@ -2321,7 +2368,10 @@ def _options(state: DialogState) -> tuple[list[tuple[str, str]], bool]:
         dishes = [d for d in (menu.get(i) for i in state.choosing["ids"]) if d]
         one_name = len({norm(d.name) for d in dishes}) == 1
         # «Wok Point · 3 190 ₸»: блюдо одно и то же — на кнопке ресторан и цена; разные — ещё и название
-        return [((d.restaurant if one_name else _label(d)) + " · " + money(d.price), _label(d)) for d in dishes], True
+        buttons = [((d.restaurant if one_name else _label(d)) + " · " + money(d.price), _label(d)) for d in dishes]
+        if state.choosing.get("photo"):
+            buttons.append((t(lang, "btn_not_that"), t(lang, "btn_not_that").lower()))
+        return buttons, True
     if state.status == "proposed":
         # два шага (CLAUDE.md 5.1): «Подходит / Поменять», потом получение или что поменять
         if state.set_step == "method":
