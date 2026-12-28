@@ -42,6 +42,14 @@
 
   function render(s) {
     last = s;
+    if (s.status === "ordered") {                   // заказ уже у ресторана: не ошибка, а хорошая новость
+      ["joinBox", "meBox", "menuBox", "ownerBox", "summary", "peopleBox", "copy"].forEach(function (id) { $(id).hidden = true; });
+      $("rest").textContent = s.restaurant;
+      say(s.message);
+      $("status").className = "status done";
+      stop();
+      return;
+    }
     $("rest").textContent = s.restaurant + (s.people_planned ? " · на " + s.people_planned : "") +
       " · ещё " + Math.floor(s.expires_in_min / 60) + " ч " + (s.expires_in_min % 60) + " мин";
     $("total").textContent = money(s.total);

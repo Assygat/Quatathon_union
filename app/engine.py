@@ -477,7 +477,9 @@ def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | N
         found.allowed.sort(key=lambda d: d.course == "детское" and not state.kids)
         key = item.get("key") or ""
         said = norm(item.get("said") or "")
-        said_exact = [d for d in found.allowed if norm(d.name) == said] if len(said.split()) > 1 else []
+        # при аллергии точное название сразу не берём: сначала предупреждаем и спрашиваем (полного состава нет)
+        exact_ok = len(said.split()) > 1 and not f.get("allergens")
+        said_exact = [d for d in found.allowed if norm(d.name) == said] if exact_ok else []
         if len(said_exact) == 1:   # одно слово («плов») — это вид блюда, а не название: там выбор
             found.allowed = said_exact       # «донер из курицы» — точное название блюда: берём сразу
         exact = [d for d in found.allowed if norm(d.name) == key]
@@ -1403,16 +1405,29 @@ def _link(path: str) -> str:
     return settings().public_base_url + path
 
 
+# Канал текущего сообщения и кнопки-ссылки ответа: в веб-чате ссылки стола — кнопками, в WhatsApp — текстом
+CHANNEL: ContextVar[str] = ContextVar("channel", default="")
+LINKS: ContextVar[list | None] = ContextVar("links", default=None)
+
+
+def _web_links(*links: dict) -> bool:
+    """Отдать ссылки кнопками, если это веб-чат. True — текст ссылок не нужен."""
+    found = LINKS.get()
+    if CHANNEL.get() != "web" or found is None:
+        return False
+    found.extend(links)
+    return True
+
+
 def _table_rests(state: DialogState, people: int, budget: int | None, at: datetime) -> list[str]:
-    """Два ресторана на выбор: по кухне, если названа, иначе два открытых с набором в бюджете и разной кухней."""
-    rests = menu.restaurants_for(state.cuisine)
+    """Все 8 ресторанов на выбор. Первыми — по названной кухне, открытые и с набором в бюджете."""
+    every = db.restaurant_names()
+    rests = menu.restaurants_for(state.cuisine) or every
     open_ = [r for r in rests if _soon(r, PICKUP, at)] or rests
     plans = planner.best_plans(open_, people, budget or DEFAULT_PER_PERSON * people, **_filters(state))
-    fitting = [p.restaurant for p in plans if not p.over_budget] or [p.restaurant for p in plans] or open_
-    cuisines = db.restaurant_cuisines()
-    first = fitting[0]
-    second = next((r for r in fitting[1:] if cuisines[r] != cuisines[first]), fitting[1] if len(fitting) > 1 else None)
-    return [r for r in (first, second) if r]
+    fitting = [p.restaurant for p in plans if not p.over_budget] + [p.restaurant for p in plans if p.over_budget]
+    first = list(dict.fromkeys(fitting + open_ + list(rests)))
+    return first + [r for r in every if r not in first]
 
 
 def _create_table(state: DialogState, restaurant: str, user_id: str) -> str:
@@ -1421,10 +1436,13 @@ def _create_table(state: DialogState, restaurant: str, user_id: str) -> str:
     made = table.create(restaurant, budget, people, owner_user=user_id, lang=state.lang)
     state.table_code, state.table_pending, state.choosing = made.code, None, None
     lang = state.lang
-    return t(lang, "table_created", restaurant=restaurant,
-             people=t(lang, "table_people", n=people) if people else "",
-             budget=t(lang, "table_budget", budget=money(budget)) if budget else "",
-             link=_link(f"/table/{made.code}"), owner_link=_link(f"/table/{made.code}#key={made.owner_key}"))
+    share, owner = _link(f"/table/{made.code}"), _link(f"/table/{made.code}#key={made.owner_key}")
+    parts = dict(restaurant=restaurant, people=t(lang, "table_people", n=people) if people else "",
+                 budget=t(lang, "table_budget", budget=money(budget)) if budget else "")
+    if _web_links({"kind": "copy", "label": t(lang, "btn_copy_table"), "url": share},
+                  {"kind": "open", "label": t(lang, "btn_manage_table"), "url": owner}):
+        return t(lang, "table_created_web", **parts)
+    return t(lang, "table_created", link=share, owner_link=owner, **parts)
 
 
 def _import_table(state: DialogState, code: str) -> str:
@@ -1500,8 +1518,10 @@ def _shared_table(state: DialogState, p: Parsed, text: str, at: datetime, user_i
 def _table_reminder(state: DialogState) -> str:
     v = table.view(state.table_code)
     left = t(state.lang, "table_left", left=money(v["left"])) if v["left"] is not None else ""
+    share = _link(f"/table/{state.table_code}")
+    web = _web_links({"kind": "copy", "label": t(state.lang, "btn_copy_table"), "url": share})
     return t(state.lang, "table_open", n=len(v["members"]), total=money(v["total"]), left=left,
-             link=_link(f"/table/{state.table_code}"))
+             link="" if web else share).strip()
 
 
 # --- профиль гостя ------------------------------------------------------------
@@ -1667,6 +1687,7 @@ class Reply:
     options: tuple[tuple[str, str], ...] = ()   # кнопки: (надпись, текст для отправки)
     numbered: bool = False           # можно ли ответить цифрой (для WhatsApp)
     receipt: dict | None = None      # чек структурой для веб-чата: {"before", "card", "after"}
+    links: tuple[dict, ...] = ()     # веб-чат: ссылки кнопками {"kind": "copy"|"open", "label", "url"}
 
     @property
     def whatsapp_text(self) -> str:
@@ -1679,61 +1700,71 @@ def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int |
     deliver (отправка в канал) вызывается внутри очереди, чтобы ответы
     уходили в том же порядке, в каком пришли вопросы."""
     with userqueue.turn(msg.user_id, ticket):
-        state = DialogState.from_dict(storage.load_state(msg.user_id))
-        state.turns += 1
-        before = state.order_id
+        links: list[dict] = []
+        tokens = CHANNEL.set(msg.channel), LINKS.set(links)
         try:
-            cards: list[dict] = []
-            token_cards = card.CARDS.set(cards)
-            try:
-                with guard.watch() as computed:
-                    text = respond(state, msg, at or hours.now())
-            finally:
-                card.CARDS.reset(token_cards)
-            order_id = state.order_id if state.order_id != before else None
-            problems = guard.check(text, computed)
-            if problems:
-                # В ответе блюдо, цена, сумма или ресторан не сходятся с базой: такой текст не отправляем.
-                log.error("guard остановил ответ гостю %s: %s", msg.user_id, "; ".join(problems))
-                storage.log_not_found(text, "guard: " + "; ".join(problems)[:200])
-                storage.save_handoff(msg.user_id, "guard: ответ не совпал с базой")
-                text = t(state.lang, "guard_fallback")
-                if order_id is None:
-                    raise _Rejected()      # состояние не сохраняем: гость не видел этот набор
-                options, number_ok = [], False
-            else:
+            return _handle_reply(msg, at, deliver, links)
+        finally:
+            CHANNEL.reset(tokens[0])
+            LINKS.reset(tokens[1])
+
+
+def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: list[dict]) -> Reply:
+    state = DialogState.from_dict(storage.load_state(msg.user_id))
+    state.turns += 1
+    before = state.order_id
+    try:
+        cards: list[dict] = []
+        token_cards = card.CARDS.set(cards)
+        try:
+            with guard.watch() as computed:
+                text = respond(state, msg, at or hours.now())
+        finally:
+            card.CARDS.reset(token_cards)
+        order_id = state.order_id if state.order_id != before else None
+        problems = guard.check(text, computed)
+        if problems:
+            # В ответе блюдо, цена, сумма или ресторан не сходятся с базой: такой текст не отправляем.
+            log.error("guard остановил ответ гостю %s: %s", msg.user_id, "; ".join(problems))
+            storage.log_not_found(text, "guard: " + "; ".join(problems)[:200])
+            storage.save_handoff(msg.user_id, "guard: ответ не совпал с базой")
+            text = t(state.lang, "guard_fallback")
+            if order_id is None:
+                raise _Rejected()      # состояние не сохраняем: гость не видел этот набор
+            options, number_ok = [], False
+        else:
+            sig = str(zlib.crc32(text.encode()))
+            if sig == state.last_reply:
+                text = t(state.lang, "same_again")   # одинаковый ответ два раза подряд не отправляем
                 sig = str(zlib.crc32(text.encode()))
-                if sig == state.last_reply:
-                    text = t(state.lang, "same_again")   # одинаковый ответ два раза подряд не отправляем
-                    sig = str(zlib.crc32(text.encode()))
-                state.last_reply = sig
-                options, number_ok = _options(state)
-            state.options = [text_ for _, text_ in options] if number_ok else []
-            if state.status == "forgotten":
-                storage.delete_state(msg.user_id)     # «забудь меня»: даже пустой диалог не храним
-                options, number_ok = [], False
-            else:
-                storage.save_state(msg.user_id, state.to_dict())
-            if order_id:
-                orders.start(order_id, msg.user_id, msg.channel)      # заказ появился в панели
-            if state.status != "forgotten":
-                # уведомления о статусе, которые канал не смог отправить сам, — перед ответом
-                notices = orders.take_pending(msg.user_id)
-                if notices:
-                    text = _blocks(*(n.text for n in notices), text)
-            token = storage.receipt_token(order_id) if order_id else None
-            reply = Reply(text, order_id, receipts.path(token) if token else None, tuple(options), number_ok,
-                          card.split(text, cards))
-        except _Rejected:
-            reply = Reply(t(state.lang, "guard_fallback"))
-        except Exception:
-            # Бот не молчит: ошибка в коде не обрывает разговор. Состояние не
-            # сохраняем, чтобы не записать наполовину изменённый заказ.
-            log.exception("Ошибка движка, этап %s", state.status)
-            reply = Reply(t(state.lang, "error"))
-        if deliver:
-            deliver(reply)
-        return reply
+            state.last_reply = sig
+            options, number_ok = _options(state)
+        state.options = [text_ for _, text_ in options] if number_ok else []
+        if state.status == "forgotten":
+            storage.delete_state(msg.user_id)     # «забудь меня»: даже пустой диалог не храним
+            options, number_ok = [], False
+        else:
+            storage.save_state(msg.user_id, state.to_dict())
+        if order_id:
+            orders.start(order_id, msg.user_id, msg.channel)      # заказ появился в панели
+        if state.status != "forgotten":
+            # уведомления о статусе, которые канал не смог отправить сам, — перед ответом
+            notices = orders.take_pending(msg.user_id)
+            if notices:
+                text = _blocks(*(n.text for n in notices), text)
+        token = storage.receipt_token(order_id) if order_id else None
+        reply = Reply(text, order_id, receipts.path(token) if token else None, tuple(options), number_ok,
+                      card.split(text, cards), tuple(links))
+    except _Rejected:
+        reply = Reply(t(state.lang, "guard_fallback"))
+    except Exception:
+        # Бот не молчит: ошибка в коде не обрывает разговор. Состояние не
+        # сохраняем, чтобы не записать наполовину изменённый заказ.
+        log.exception("Ошибка движка, этап %s", state.status)
+        reply = Reply(t(state.lang, "error"))
+    if deliver:
+        deliver(reply)
+    return reply
 
 
 def handle(msg: IncomingMessage, at: datetime | None = None, ticket: int | None = None,

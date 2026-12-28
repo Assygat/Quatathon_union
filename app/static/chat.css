@@ -310,3 +310,9 @@ body {
 .card-label { color: var(--muted); }
 .card-value { text-align: right; }
 .msg-qr { display: block; width: 140px; height: 140px; margin-top: 8px; border-radius: 8px; background: #FFFFFF; }
+.msg-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.msg-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 16px; border-radius: 12px;
+           border: 0; background: var(--orange); color: var(--ink); font: inherit; font-weight: 700; font-size: 15px;
+           text-decoration: none; cursor: pointer; }
+.msg-btn.ghost { background: var(--teal-soft); color: var(--teal); }
+.msg-btn:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }

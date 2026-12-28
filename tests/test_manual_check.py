@@ -202,9 +202,11 @@ def test_fish_allergy_and_tom_yum_is_warned_and_fish_versions_not_offered():
     assert "«Том-ям чикен», «Том-ям» указано: рыба" in r
     assert "указаны морепродукты" in r
     options = [label for label, _ in g.last.options]
-    assert not any(label.startswith(("Том-ям чикен", "Том-ям,")) for label in options)
-    r = g("один")                       # «том ям» — точное название блюда без рыбы в описании: взяли сразу
-    assert g.cart() == {"Том ям": 1}
+    # при аллергии даже точное название «Том ям» сразу не берём: предупредили и спрашиваем
+    assert "Какое выбрать?" in r and options
+    assert not any(label.startswith(("Том-ям чикен", "Том-ям,")) for label in options)   # в них лосось
+    g("1")
+    r = g("один")
     dish = menu.get(g.state.cart[0][0])
     assert "рыба" not in dish.mentions
     assert "! Аллергия (рыба): полного состава нет" in r

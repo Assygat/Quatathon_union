@@ -160,10 +160,49 @@
       cap.textContent = "Предварительный чек, не фискальный. Нажмите, чтобы открыть.";
       div.appendChild(cap);
     }
+    if (item.links && item.links.length) div.appendChild(linkButtons(item.links));
     log.appendChild(div);
     if (item.options && item.options.length) log.appendChild(optionRow(item.options));
     scrollDown();
     return div;
+  }
+
+  // Ссылки стола кнопками (движок прислал Reply.links): «Скопировать ссылку для друзей», «Управлять столом»
+  function copyText(text, done) {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(done, function () { fallbackCopy(text); done(); });
+    } else { fallbackCopy(text); done(); }
+  }
+
+  function fallbackCopy(text) {
+    var area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed"; area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand("copy"); } catch (e) { /* браузер не дал: ссылку видно в кнопке «Управлять столом» */ }
+    area.remove();
+  }
+
+  function linkButtons(links) {
+    var box = el("div", "msg-actions");
+    links.forEach(function (l) {
+      var url = new URL(l.url, location.origin).href;
+      if (l.kind === "copy") {
+        var b = el("button", "msg-btn", l.label);
+        b.type = "button";
+        b.addEventListener("click", function () {
+          copyText(url, function () { b.textContent = "Скопировано ✓"; setTimeout(function () { b.textContent = l.label; }, 2500); });
+        });
+        box.appendChild(b);
+      } else {
+        var a = el("a", "msg-btn ghost", l.label);
+        a.href = url; a.target = "_blank"; a.rel = "noopener";
+        box.appendChild(a);
+      }
+    });
+    return box;
   }
 
   // Кнопки быстрых ответов: список прислал движок, кнопка отправляет обычный текст
@@ -249,7 +288,7 @@
       pending.remove();
       if (r.status === 200 && r.data.reply) {
         add({ who: "bot", text: r.data.reply, receipt: r.data.receipt || null, card: r.data.card || null,
-              options: r.data.options || [] });
+              options: r.data.options || [], links: r.data.links || [] });
       } else if (r.data && r.data.error) {
         add({ who: "note", text: r.data.error }, false);
       } else if (r.status !== 200) {
@@ -301,7 +340,7 @@
     if (history.length) {
       history.forEach(function (item, i) {
         var last = i === history.length - 1;
-        bubble(last ? item : { who: item.who, text: item.text, receipt: item.receipt, card: item.card });
+        bubble(last ? item : { who: item.who, text: item.text, receipt: item.receipt, card: item.card, links: item.links });
       });
       showExamples(history.length <= 1);
     } else {

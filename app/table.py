@@ -26,7 +26,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import diets, hours, menu, planner, profile, rules, storage
+from app import diets, hours, menu, profile, rules, storage
 
 LIFETIME = timedelta(hours=3)
 MAX_MEMBERS = 20
@@ -217,6 +217,10 @@ def view(code: str, member_secret: str | None = None, owner_key: str | None = No
     """Что видит участник: общая корзина по людям, итог и остаток. Чужие ограничения не показываем."""
     with _db() as con:
         row = _table(con, code)
+        if row["status"] == "ordered":
+            return {"code": code, "status": "ordered", "restaurant": row["restaurant"], "members": [], "total": 0,
+                    "budget": None, "left": None, "owner": False, "me": None,
+                    "message": "Заказ оформлен: организатор передал его в ресторан. Менять уже нечего."}
         me = _member(con, code, member_secret)
         members = con.execute("SELECT * FROM table_members WHERE code = ? ORDER BY id", (code,)).fetchall()
         items = con.execute("SELECT * FROM table_items WHERE code = ? ORDER BY id", (code,)).fetchall()
@@ -361,19 +365,41 @@ def pick_for(code: str, member_secret: str) -> dict:
             raise TableError("member", "Сначала напишите имя: так видно, чьё блюдо.", 403)
         r = json.loads(me["restrictions"])
         total = _total(con, code)
-        with_items = {i["member_id"] for i in con.execute("SELECT member_id FROM table_items WHERE code = ?", (code,))}
+        rows = con.execute("SELECT member_id, dish_id FROM table_items WHERE code = ?", (code,)).fetchall()
+        with_items = {m for m, _ in rows}
+        taken = {d for _, d in rows}
         members = con.execute("SELECT COUNT(*) FROM table_members WHERE code = ?", (code,)).fetchone()[0]
     planned = max(row["people"] or 0, members)
     waiting = max(planned - len(with_items - {me["id"]}), 1)
     share = (row["budget"] - total) // waiting if row["budget"] is not None else 4000
     if share <= 0:
         raise TableError("budget", "Общий бюджет закончился.", 409)
-    plan = planner.plan(row["restaurant"], 1, share, **filters_of(r))
-    if plan is None or plan.over_budget or not plan.lines:
+    picked = _pick(row["restaurant"], share, filters_of(r), taken)
+    if not picked:
         raise TableError("nothing", "Под ваши ограничения и остаток бюджета ничего не нашёл. Выберите сами из меню.", 409)
-    mains = [(d.id, q) for d, q in plan.lines if d.course not in menu.SHARED] or [(d.id, q) for d, q in plan.lines]
-    add_many(code, member_secret, mains)
-    return {"added": [menu.get(i).name for i, _ in mains]}
+    add_many(code, member_secret, [(d.id, 1) for d in picked])
+    return {"added": [d.name for d in picked]}
+
+
+PICK_MAINS = ("основное", "комбо", "суп", "завтрак", "детское")
+
+
+def _pick(restaurant: str, share: int, f: dict, taken: set[str]) -> list[menu.Dish]:
+    """Основное блюдо на долю бюджета (около 80% доли), которого ещё нет на столе, и напиток, если хватает.
+    Так двое, нажавшие «Подбери мне», получают разные блюда."""
+    mains = menu.search(restaurant=restaurant, courses=PICK_MAINS, max_price=share, **f)
+    if not mains:
+        return []
+    fresh = [d for d in mains if d.id not in taken] or mains
+    target = share * 0.8
+    main = min(fresh, key=lambda d: (d.ask_operator, diets.rank(d.id, f.get("diet", ())), abs(target - d.price), d.id))
+    out = [main]
+    room = share - main.price
+    drinks = [d for d in menu.search(restaurant=restaurant, courses=("напиток",), max_price=room, **f)]
+    drinks = [d for d in drinks if d.id not in taken] or drinks
+    if drinks:
+        out.append(min(drinks, key=lambda d: (d.ask_operator, d.price, d.id)))
+    return out
 
 
 def close(code: str, owner_key: str) -> None:
@@ -413,7 +439,11 @@ def groups(code: str) -> list[dict]:
 
 
 def finish(code: str) -> None:
-    """Заказ передан оператору: стол удаляем, имена вместе с ним."""
+    """Заказ передан оператору: имена, ограничения и блюда удаляем. Остаётся только отметка «заказ оформлен»
+    (ресторан и срок), чтобы страница стола у гостей написала это, а не «стол не найден»."""
     with _db(write=True) as con:
-        _delete(con, code)
+        con.execute("DELETE FROM table_items WHERE code = ?", (code,))
+        con.execute("DELETE FROM table_members WHERE code = ?", (code,))
+        con.execute("UPDATE shared_tables SET status = 'ordered', owner_user = NULL, expires_at = ? WHERE code = ?",
+                    ((_now() + LIFETIME).isoformat(), code))
 

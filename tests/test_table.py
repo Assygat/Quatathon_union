@@ -216,7 +216,7 @@ def code_and_key(text):
 def test_bot_creates_table_closes_and_makes_one_order_with_sum_of_each():
     g = Guest()
     r = g("нас 5, бюджет 40 000, создай ссылку")
-    assert "Из какого ресторана" in r and len(g.last.options) == 2
+    assert "Из какого ресторана" in r and len(g.last.options) == 8      # все 8 ресторанов
     r = g("Wok Point")
     assert f"{BASE}/table/" in r and "#key=" in r and "40 000 ₸" in r
     code, key = code_and_key(r)
@@ -239,8 +239,8 @@ def test_bot_creates_table_closes_and_makes_one_order_with_sum_of_each():
     sums = [p["sum"] for p in order["table"]]
     assert sums == [d1.price * 2, d2.price] and sum(sums) == order["total"]   # сумма по людям = чек
     assert order["table"][0]["note"] == "аллергия: орехи"
-    with pytest.raises(table.TableError):
-        table.view(code)                                      # стол удалён вместе с именами
+    v = table.view(code)                                      # имена удалены, страница пишет «Заказ оформлен»
+    assert v["status"] == "ordered" and v["members"] == []
 
 
 def test_table_order_cannot_be_rebuilt_by_cheaper_button():

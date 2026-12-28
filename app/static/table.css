@@ -49,3 +49,5 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .dish.no .add { background: var(--line); color: var(--ink); }
 .demo-note { margin: 16px; color: var(--muted); font-size: 13px; text-align: center; }
 @media (prefers-reduced-motion: no-preference) { button { transition: opacity 0.15s; } }
+[hidden] { display: none !important; }
+.status.done { margin: 16px; padding: 14px 16px; border-radius: 12px; background: #E6F4EA; color: #1E6B3A; font-weight: 700; }

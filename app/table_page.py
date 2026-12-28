@@ -21,7 +21,10 @@ from app.channels.web import CSP, STATIC, RateLimiter, _client_ip
 
 router = APIRouter()
 CODE_RE = re.compile(r"^[A-Za-z0-9_-]{10,40}$")
-limiter = RateLimiter(per_minute=120)       # опрос раз в 3 секунды = 20 в минуту, с запасом
+# Опрос раз в 3 секунды = 20 запросов в минуту на человека. Основной лимит — по секрету участника
+# (у каждого свой), по адресу — высокий: 20 человек за одним Wi-Fi не должны мешать друг другу.
+per_member = RateLimiter(per_minute=90)
+per_ip = RateLimiter(per_minute=1500)
 
 
 def _static(name: str, media_type: str) -> FileResponse:
@@ -33,10 +36,10 @@ def _static(name: str, media_type: str) -> FileResponse:
     return response
 
 
-def _check(code: str, request: Request) -> None:
+def _check(code: str, request: Request, secret: str | None = None) -> None:
     if not CODE_RE.match(code):
         raise HTTPException(404, "Стол не найден")
-    if not limiter.allow(_client_ip(request)):
+    if not per_ip.allow(_client_ip(request)) or (secret and not per_member.allow(f"{code}:{secret[:64]}")):
         raise HTTPException(429, "Слишком часто, подождите немного")
 
 
@@ -63,7 +66,7 @@ def js() -> FileResponse:
 
 @router.get("/api/table/{code}")
 def state(code: str, request: Request, x_member: str | None = Header(None), x_owner: str | None = Header(None)):
-    _check(code, request)
+    _check(code, request, x_member or x_owner)
     try:
         return table.view(code, x_member, x_owner)
     except table.TableError as e:
@@ -72,7 +75,7 @@ def state(code: str, request: Request, x_member: str | None = Header(None), x_ow
 
 @router.get("/api/table/{code}/menu")
 def table_menu(code: str, request: Request, x_member: str | None = Header(None)):
-    _check(code, request)
+    _check(code, request, x_member)
     try:
         return {"dishes": table.menu_for(code, x_member)}
     except table.TableError as e:
@@ -86,7 +89,7 @@ class JoinIn(BaseModel):
 
 @router.post("/api/table/{code}/join")
 def join(code: str, body: JoinIn, request: Request, x_owner: str | None = Header(None)):
-    _check(code, request)
+    _check(code, request, x_owner)
     try:
         return table.join(code, body.name, body.restrictions, x_owner)
     except table.TableError as e:
@@ -102,7 +105,7 @@ class ItemIn(BaseModel):
 @router.post("/api/table/{code}/items")
 def add_item(code: str, body: ItemIn, request: Request, x_member: str | None = Header(None),
              x_owner: str | None = Header(None)):
-    _check(code, request)
+    _check(code, request, x_member or x_owner)
     try:
         return table.add(code, x_member or "", body.dish_id, body.qty, x_owner, body.over)
     except table.TableError as e:
@@ -112,7 +115,7 @@ def add_item(code: str, body: ItemIn, request: Request, x_member: str | None = H
 @router.post("/api/table/{code}/items/{item_id}/delete")
 def delete_item(code: str, item_id: int, request: Request, x_member: str | None = Header(None),
                 x_owner: str | None = Header(None)):
-    _check(code, request)
+    _check(code, request, x_member or x_owner)
     try:
         table.remove(code, x_member or "", item_id, x_owner)
         return {"ok": True}
@@ -122,7 +125,7 @@ def delete_item(code: str, item_id: int, request: Request, x_member: str | None 
 
 @router.post("/api/table/{code}/pick")
 def pick(code: str, request: Request, x_member: str | None = Header(None)):
-    _check(code, request)
+    _check(code, request, x_member)
     try:
         return table.pick_for(code, x_member or "")
     except table.TableError as e:
@@ -131,7 +134,7 @@ def pick(code: str, request: Request, x_member: str | None = Header(None)):
 
 @router.post("/api/table/{code}/close")
 def close(code: str, request: Request, x_owner: str | None = Header(None)):
-    _check(code, request)
+    _check(code, request, x_owner)
     try:
         table.close(code, x_owner or "")
         return {"ok": True}

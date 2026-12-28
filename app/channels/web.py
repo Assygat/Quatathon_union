@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 import secrets
@@ -82,7 +83,7 @@ class RateLimiter:
 
 per_session = RateLimiter(per_minute=15, min_gap=1.0)
 per_poll = RateLimiter(per_minute=30)          # опрос уведомлений о статусе заказа
-per_ip = RateLimiter(per_minute=40)
+per_ip = RateLimiter(per_minute=300)            # высокий: жюри и гости часто сидят в одном Wi-Fi
 
 
 # --- сессия посетителя -----------------------------------------------------
@@ -105,9 +106,23 @@ def user_id(sid: str) -> str:
     return storage.hash_user("web:" + sid)
 
 
+def _from_proxy(peer: str) -> bool:
+    """Запрос пришёл от своего прокси: туннель на этом компьютере или балансировщик хостинга (внутренний адрес)."""
+    try:
+        ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_private
+
+
 def _client_ip(request: Request) -> str:
+    """Адрес гостя. За туннелем и хостингом настоящий адрес в X-Forwarded-For: берём последний,
+    его дописал наш прокси (первые гость может подделать). Без прокси заголовку не верим."""
+    peer = request.client.host if request.client else "?"
     forwarded = request.headers.get("x-forwarded-for", "")
-    return forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "?")
+    if forwarded and _from_proxy(peer):
+        return forwarded.split(",")[-1].strip() or peer
+    return peer
 
 
 def _no_store(response: Response) -> Response:
@@ -182,7 +197,8 @@ def message(body: ChatIn, request: Request, response: Response):
     _no_store(response)
     # card: тот же чек структурой (что до чека, сам чек, вопрос после) — страница рисует карточку
     return {"reply": reply.text, "receipt": reply.receipt_url, "card": reply.receipt,
-            "options": [{"label": label, "text": text} for label, text in reply.options]}
+            "options": [{"label": label, "text": text} for label, text in reply.options],
+            "links": list(reply.links)}
 
 
 @router.get("/chat/api/updates")
