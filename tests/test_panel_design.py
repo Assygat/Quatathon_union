@@ -53,8 +53,8 @@ def test_brand_files_are_served():
     c = TestClient(app)
     css = c.get("/brand/tokens.css")
     assert css.status_code == 200 and "text/css" in css.headers["content-type"] and "--sun:#FFC72E" in css.text
-    font = c.get("/brand/fonts/playfair-cyrillic-standard-normal.woff2")
-    assert font.status_code == 200 and font.headers["content-type"] == "font/woff2"
+    font = c.get("/brand/fonts/Rubik.ttf")
+    assert font.status_code == 200 and font.headers["content-type"] == "font/ttf"
     assert c.get("/brand/fonts/Onest.ttf").status_code == 200
     assert c.get("/brand/img/icon.jpg").headers["content-type"] == "image/jpeg"
     for url in re.findall(r"url\((fonts/[^)]+)\)", css.text):
@@ -69,7 +69,7 @@ def test_brand_does_not_serve_mockups_or_other_files(path):
 
 def test_panel_page_uses_new_design():
     html = (STATIC / "panel.html").read_text(encoding="utf-8")
-    assert "/brand/tokens.css" in html and "/brand/img/icon.jpg" in html
+    assert "/brand/tokens.css" in html and "/brand/logo/logo.svg" in html and 'alt="MK Family"' in html
     assert 'id="stages"' in html and 'id="queue"' in html and 'id="talk"' in html
 
 

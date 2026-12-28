@@ -1,4 +1,4 @@
-/* Оформление из /brand/tokens.css (CLAUDE.md 7.10): солнце, нори, лак, сливочный, снег; Playfair и Onest.
+/* Оформление из /brand/tokens.css (CLAUDE.md 7.10): солнце, нори, лак, сливочный, снег; Rubik и Onest.
    tokens.css подключён в chat.html раньше этого файла: там шрифты, цвета и сброс отступов. */
 :root {
   --paper: var(--snow);
@@ -39,9 +39,14 @@ body {
   color: var(--nori);
 }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.logo-mark { flex: none; width: 40px; height: 40px; border-radius: 12px; background: url("/brand/img/icon.jpg") center / cover; }
+.logo-mark { flex: none; display: block; }
+.logo-mark img { display: block; width: 38px; height: 40px; }
+/* аватар бота: та же иконка, что в шапке */
+.bot-row { align-self: flex-start; display: flex; align-items: flex-start; gap: 8px; max-width: 94%; min-width: 0; }
+.bot-row .msg.bot { max-width: none; min-width: 0; }
+.avatar { flex: none; width: 30px; height: 32px; margin-top: 2px; }
 
-.brand h1 { margin: 0; font-family: var(--serif); font-size: 24px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; }
+.brand h1 { margin: 0; font-family: var(--serif); font-size: 24px; font-weight: 900; letter-spacing: -0.02em; line-height: 1.1; }
 .brand p { margin: 0; font-size: 13px; color: var(--nori); opacity: 0.85; }
 
 .reset {
@@ -280,8 +285,10 @@ body {
   .reset { width: 44px; padding: 0; justify-content: center; }
   .brand h1 { font-size: 20px; }
   .brand p { display: none; }
-  .logo-mark { width: 34px; height: 34px; }
+  .logo-mark img { width: 34px; height: 36px; }
   .msg { max-width: 94%; }
+  .bot-row { max-width: 100%; }
+  .avatar { width: 26px; height: 28px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -298,7 +305,7 @@ body {
   border-radius: 14px;
 }
 .card-head { padding-bottom: 8px; border-bottom: 2px dashed var(--line); }
-.card-title { font-family: var(--serif); font-weight: 800; font-size: 20px; letter-spacing: -0.01em; }
+.card-title { font-family: var(--serif); font-weight: 900; font-size: 20px; letter-spacing: -0.01em; }
 .card-rest { color: var(--muted); font-size: 14px; }
 .card-items { list-style: none; margin: 0; padding: 8px 0; border-bottom: 2px dashed var(--line); }
 .card-item { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: baseline; padding: 4px 0; }
@@ -310,7 +317,7 @@ body {
 .card-who { grid-column: 1 / -1; color: var(--muted); font-size: 13px; margin-top: -2px; }
 .card-sum { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .card-total { display: flex; justify-content: space-between; align-items: baseline; padding-top: 8px; font-weight: 700; font-size: 18px; }
-.card-total-sum { font-family: var(--serif); font-size: 24px; font-weight: 800; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; color: var(--lacquer); }
+.card-total-sum { font-family: var(--serif); font-size: 24px; font-weight: 900; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; color: var(--lacquer); }
 .card-people { color: var(--muted); font-size: 14px; }
 .card-notes { margin-top: 8px; padding-top: 8px; border-top: 2px dashed var(--line); font-size: 14px; }
 .card-note { padding: 1px 0; }

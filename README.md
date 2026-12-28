@@ -125,8 +125,9 @@ copy .env.example .env
 - **Меню, цены, часы, доставка:** `data/raw/MK_Family_menu_database.json` из материалов кейса от организаторов, 763 позиции, 8 ресторанов. Найденные в меню расхождения: `menu-tags/menu_issues.csv`.
 - **Теги блюд:** `menu-tags/menu_tags.json`, собраны нашим скриптом `menu-tags/build_tags.py` по словам из описаний. Кухней не подтверждены.
 - **Лечебные столы №1-10:** `diets/diets.json`, сверены по двум источникам: https://cmd74.ru/lechebnye-stoly-diety/ и https://klinika-innomed.ru/pacientam/articles/lechebnye_stoly_diety/. Оценки блюд по столам (`diets/diet_tags.json`) получены скриптом `diets/build_diets.py`.
-- **Шрифты:** Playfair (`design/fonts/OFL-Playfair.txt`) и Onest (`receipt/fonts/OFL-Onest.txt`), оба по лицензии SIL Open Font License 1.1 (OFL).
-- **Иконка и 3D-картинки:** `docs/app-icon.png`, `design/img/`. Сделаны командой с помощью Claude (Anthropic) в Blender, генератор изображений не использовался. Логотип MK Family, интерфейс и логотип WhatsApp, фото блюд с чужих сайтов и бренды банков не используются.
+- **Шрифты:** Rubik 900 для заголовков (`design/fonts/Rubik.ttf`, лицензия `design/fonts/OFL-Rubik.txt`, есть казахские буквы и ₸) и Onest для текста (`receipt/fonts/OFL-Onest.txt`). Оба по лицензии SIL Open Font License 1.1 (OFL), файлы лежат в репозитории.
+- **Логотип:** `design/logo/` (`logo.svg`, `logo-dark.svg`, `icon.svg`, `icon-dark.svg`, `app-icon.png`) нарисовала команда. Из `app-icon.png` сделаны favicon, иконка для телефона, `docs/app-icon.png` и иконка на чеке. **Логотип нарисован командой для демо и не является официальным логотипом MK Family.**
+- **3D-ролл на главной** (`design/img/hero.webp`, `drift.webp`): сделан командой с помощью Claude (Anthropic) в Blender, генератор изображений не использовался. Интерфейс и логотип WhatsApp, фото блюд с чужих сайтов и бренды банков не используются.
 - **Библиотеки:** FastAPI, Uvicorn, httpx, Pillow (картинка чека), segno (QR-код), python-dotenv, python-multipart, twilio, pytest. Версии в `requirements.txt`.
 - **Сервисы в боте:** Google Gemini (разбор сообщений и голосовых), WhatsApp Cloud API от Meta.
 - **ИИ-инструменты, с которыми делали проект:** Claude (Anthropic). В чате команды Claude вёл план и решения (`CLAUDE.md`), в VS Code Claude Code писал код, тесты и документацию. Ход работы записан в `PROGRESS.md`.

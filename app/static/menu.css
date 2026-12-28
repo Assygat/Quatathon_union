@@ -1,4 +1,4 @@
-/* Оформление из /brand/tokens.css (CLAUDE.md 7.10), как у чата: солнце, нори, лак, сливочный, снег; Playfair и Onest.
+/* Оформление из /brand/tokens.css (CLAUDE.md 7.10), как у чата: солнце, нори, лак, сливочный, снег; Rubik и Onest.
    tokens.css подключён в menu.html раньше этого файла. */
 :root {
   --paper: #FFFFFF;
@@ -31,8 +31,9 @@ body {
   gap: 12px;
 }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.logo-mark { flex: none; width: 40px; height: 40px; border-radius: 12px; background: url("/brand/img/icon.jpg") center / cover; }
-.brand h1 { margin: 0; font-family: var(--serif); font-size: 26px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; }
+.logo-mark { flex: none; display: block; }
+.logo-img { display: block; height: 36px; width: auto; }
+.brand h1 { margin: 0; font-family: var(--serif); font-size: 26px; font-weight: 900; letter-spacing: -0.02em; line-height: 1.1; }
 .brand p { margin: 0; font-size: 13px; color: var(--nori); opacity: 0.85; }
 
 .to-chat {
@@ -59,7 +60,7 @@ body {
 
 .page { max-width: 1100px; margin: 0 auto; padding: 12px 14px calc(32px + env(safe-area-inset-bottom)); }
 .status { margin: 4px 0 12px; color: var(--muted); font-size: 14px; }
-.section-title { margin: 8px 0 10px; font-family: var(--serif); font-size: 24px; font-weight: 800; letter-spacing: -0.01em; }
+.section-title { margin: 8px 0 10px; font-family: var(--serif); font-size: 24px; font-weight: 900; letter-spacing: -0.01em; }
 
 .restaurants {
   display: flex;
@@ -194,7 +195,7 @@ body {
 .tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag { padding: 1px 9px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--butter); color: var(--nori); }
 .bottom { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 4px; }
-.price { font-family: var(--serif); font-size: 22px; font-weight: 800; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.price { font-family: var(--serif); font-size: 22px; font-weight: 900; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
 .order {
   display: inline-flex;
   align-items: center;
@@ -215,7 +216,7 @@ button.order { border: 0; font: inherit; font-weight: 650; cursor: pointer; }
 .stepper button { width: 40px; height: 40px; border: 0; border-radius: 999px; background: transparent; color: var(--butter);
                   font: inherit; font-size: 22px; font-weight: 700; line-height: 1; cursor: pointer; }
 .stepper button:hover { background: var(--nori-2); }
-.stepper .qty { min-width: 26px; text-align: center; font-family: var(--serif); font-size: 19px; font-weight: 800;
+.stepper .qty { min-width: 26px; text-align: center; font-family: var(--serif); font-size: 19px; font-weight: 900;
                 font-variant-numeric: lining-nums tabular-nums; }
 
 /* полоса корзины снизу */
@@ -226,7 +227,7 @@ body.has-cart .page { padding-bottom: calc(110px + env(safe-area-inset-bottom));
 .cartbar-inner { max-width: 1100px; margin: 0 auto; display: flex; align-items: center; gap: 10px; }
 .cartbar-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .cartbar-rest { font-size: 13px; opacity: 0.85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cartbar-sum { font-family: var(--serif); font-size: 22px; font-weight: 800; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
+.cartbar-sum { font-family: var(--serif); font-size: 22px; font-weight: 900; font-variant-numeric: lining-nums tabular-nums; white-space: nowrap; }
 .cartbar-clear { min-height: 44px; padding: 0 14px; border: 1.5px solid rgba(255, 243, 204, .45); border-radius: 999px;
                  background: transparent; color: var(--butter); font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; }
 .cartbar-send { min-height: 48px; padding: 0 22px; border: 0; border-radius: 999px; background: var(--sun); color: var(--nori);
@@ -280,7 +281,7 @@ body.has-cart .page { padding-bottom: calc(110px + env(safe-area-inset-bottom));
   .to-chat { width: 44px; padding: 0; justify-content: center; }
   .brand h1 { font-size: 22px; }
   .brand p { display: none; }
-  .logo-mark { width: 34px; height: 34px; }
+  .logo-img { height: 34px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; scroll-behavior: auto !important; }

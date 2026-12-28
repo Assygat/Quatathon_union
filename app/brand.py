@@ -1,7 +1,7 @@
-"""Общее оформление всех страниц (CLAUDE.md 7.10): tokens.css, шрифты Playfair и Onest, картинки.
+"""Общее оформление всех страниц (CLAUDE.md 7.10): tokens.css, шрифты Rubik (заголовки) и Onest, картинки, логотип.
 
 Файлы лежат в design/ рядом с макетами и отдаются как есть, без копий: /brand/tokens.css,
-/brand/fonts/<файл>, /brand/img/<файл>. В tokens.css шрифты подключены относительными путями
+/brand/fonts/<файл>, /brand/img/<файл>, /brand/logo/<файл> (логотип нарисовала команда для демо). В tokens.css шрифты подключены относительными путями
 (url(fonts/…)), поэтому они находятся сами. Отдаём только файлы из списка разрешённых
 расширений и только из этих двух папок: макеты home.html и panel.html наружу не попадают.
 """
@@ -50,3 +50,9 @@ def font(name: str) -> FileResponse:
 @router.get("/brand/img/{name}", include_in_schema=False)
 def image(name: str) -> FileResponse:
     return _file("img", name)
+
+
+@router.get("/brand/logo/{name}", include_in_schema=False)
+def logo(name: str) -> FileResponse:
+    """logo.svg — на жёлтом фоне, logo-dark.svg — на тёмно-зелёном, icon.svg и icon-dark.svg — на узком экране и в чате."""
+    return _file("logo", name)

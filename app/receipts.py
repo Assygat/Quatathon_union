@@ -48,6 +48,8 @@ def receipt_order(order_id: int, order: dict) -> dict:
             names.append(item["restaurant"])
     if order["method"] == "delivery":
         address = f"{order['address']}, {t(lang, order['zone'])}"
+        if order.get("address_extra"):
+            address += f", {order['address_extra']}"      # для курьера: квартира, подъезд, этаж, домофон
     else:
         address = f"{order['restaurant']}, {order.get('branch') or ''}".strip(", ")
     notes = []

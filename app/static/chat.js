@@ -165,7 +165,15 @@
       div.appendChild(cap);
     }
     if (item.links && item.links.length) div.appendChild(linkButtons(item.links));
-    log.appendChild(div);
+    if (item.who === "bot") {                       // аватар бота: иконка MK Family слева от сообщения
+      var row = el("div", "bot-row");
+      var face = document.createElement("img");
+      face.className = "avatar"; face.src = "/brand/logo/icon.svg"; face.alt = ""; face.width = 30; face.height = 32;
+      row.appendChild(face); row.appendChild(div);
+      log.appendChild(row);
+    } else {
+      log.appendChild(div);
+    }
     if (item.options && item.options.length) log.appendChild(optionRow(item.options));
     scrollDown();
     return div;

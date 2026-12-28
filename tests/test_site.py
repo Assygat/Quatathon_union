@@ -130,7 +130,9 @@ def test_no_foreign_photos_or_external_resources():
     html = client.get("/menu").text
     css = client.get("/menu/static/menu.css").text
     js = client.get("/menu/static/menu.js").text
-    assert "<img" not in html and "<img" not in js and "url(http" not in css
+    # единственная картинка страницы — наш логотип; фото блюд нет
+    assert re.findall(r'<img [^>]*src="([^"]+)"', html) == ["/brand/logo/logo.svg"]
+    assert "<img" not in js and "url(http" not in css
     assert not re.search(r"(src|href)=\"https?://", html)
     assert "innerHTML" not in js            # текст из базы выводим только через textContent
 

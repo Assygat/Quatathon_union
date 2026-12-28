@@ -1343,7 +1343,8 @@ def _address_step(state: DialogState, p: Parsed | None, text: str, user_id: str)
         lang = state.lang
         if said in (norm(t(lang, "btn_private_house")), "частный дом", "жеке уй"):
             state.address_extra = t(lang, "private_house")
-        elif said in (norm(t(lang, "btn_skip")), "пропустить", "нет", "не надо", "откизу", "жок"):
+        elif said.strip(" .,!") in (norm(t(lang, "btn_skip")), "пропустить", "нет", "не надо", "откизу", "жок",
+                                    "да", "иа", "ок", "все верно", "бари дурыс"):   # «да» без квартиры — пропустить
             state.address_extra = ""
         else:
             state.address_extra = text.strip()[:100]
