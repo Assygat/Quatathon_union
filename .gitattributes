@@ -1,0 +1,4 @@
+# Скрипты запуска для Linux всегда с переводом строки LF, иначе sh на хостинге падает
+*.sh text eol=lf
+Dockerfile text eol=lf
+Procfile text eol=lf
