@@ -193,11 +193,13 @@
     var box = el("div", "msg-actions");
     links.forEach(function (l) {
       var url = new URL(l.url, location.origin).href;
-      if (l.kind === "copy") {
+      if (l.kind === "copy" || l.kind === "copytext") {
+        // copytext: готовый текст для друзей (код стола и ссылки), copy: только ссылка
+        var value = l.kind === "copytext" ? String(l.text || "") : url;
         var b = el("button", "msg-btn", l.label);
         b.type = "button";
         b.addEventListener("click", function () {
-          copyText(url, function () { b.textContent = "Скопировано ✓"; setTimeout(function () { b.textContent = l.label; }, 2500); });
+          copyText(value, function () { b.textContent = "Скопировано ✓"; setTimeout(function () { b.textContent = l.label; }, 2500); });
         });
         box.appendChild(b);
       } else {

@@ -60,6 +60,7 @@ class DialogState:
     profile_loaded: bool = False
     profile_offer: dict | None = None   # спросили «запомнить?», ждём ответа
     operator_noted: bool = False        # «состав уточнит оператор» уже сказали в этом заказе
+    seat: dict | None = None            # гость за чужим общим столом по коду: {"code", "short", "secret", "step", ...}
     from_menu: bool = False             # корзина пришла с сайта-меню («Заказ из меню, …»)
     set_step: str | None = None         # кнопки под набором: None → «Подходит/Поменять», "method", "change"
     cancel_pending: int | None = None   # спросили «Точно отменить заказ №…?», ждём ответа

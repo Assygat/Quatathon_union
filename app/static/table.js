@@ -55,7 +55,8 @@
       return;
     }
     $("rest").textContent = s.restaurant + (s.people_planned ? " · на " + s.people_planned : "") +
-      " · ещё " + Math.floor(s.expires_in_min / 60) + " ч " + (s.expires_in_min % 60) + " мин";
+      " · ещё " + Math.floor(s.expires_in_min / 60) + " ч " + (s.expires_in_min % 60) + " мин" +
+      (s.short ? " · код для чата: " + s.short : "");      // друг может написать боту «стол КОД»
     totals(s);
     var open = s.status === "open";
     $("joinBox").hidden = !!s.me || !open;

@@ -22,13 +22,15 @@ from __future__ import annotations
 import logging
 import re
 import zlib
+from urllib.parse import quote
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import (talk, card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, reviews, rules, speech, storage, upsell,
-                 userqueue, wants)
+from app import (talk, card, db, delivery, diets, guard, hours, table, table_chat, llm, menu, orders, planner, profile,
+                 receipts, reviews, rules, speech, storage, upsell, userqueue, wants)
+from app.config import settings
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
 from app.hours import DELIVERY, PICKUP
@@ -1434,6 +1436,9 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         got = orders.parse_rating(text)          # «5, всё вкусно» после «Выполнен»: оценка видна в панели
         if got and orders.rate(state.order_id, *got):
             return t(state.lang, "rated")
+    seat = table_chat.handle(state, text, msg.user_id)   # «стол HK47M2»: друг выбирает блюда общего стола в чате
+    if seat is not None:
+        return seat
     if re.fullmatch(r"\d", text) and 1 <= int(text) <= len(state.options):
         text = state.options[int(text) - 1]      # «2» в WhatsApp = вторая кнопка из прошлого ответа
     if state.voice_pending and audio is None:
@@ -1814,10 +1819,22 @@ def _create_table(state: DialogState, restaurant: str, user_id: str) -> str:
     share, owner = _link(f"/table/{made.code}"), _link(f"/table/{made.code}#key={made.owner_key}")
     parts = dict(restaurant=restaurant, people=t(lang, "table_people", n=people) if people else "",
                  budget=t(lang, "table_budget", budget=money(budget)) if budget else "")
+    friends = _friends_text(lang, restaurant, share, made.short)
+    code_line = t(lang, "table_code_line", short=made.short)
     if _web_links({"kind": "copy", "label": t(lang, "btn_copy_table"), "url": share},
+                  {"kind": "copytext", "label": t(lang, "btn_copy_friends"), "url": share, "text": friends},
                   {"kind": "open", "label": t(lang, "btn_manage_table"), "url": owner}):
-        return t(lang, "table_created_web", **parts)
-    return t(lang, "table_created", link=share, owner_link=owner, **parts)
+        return t(lang, "table_created_web", **parts) + code_line
+    return t(lang, "table_created", link=share, owner_link=owner, **parts) + code_line + \
+        t(lang, "table_friends", friends=friends)
+
+
+def _friends_text(lang: str, restaurant: str, share: str, short: str) -> str:
+    """Готовый текст для общего чата: ссылка на стол и ссылка wa.me с «стол КОД» (если номер бота задан)."""
+    word = "үстел" if lang == "kk" else "стол"
+    number = settings().meta_display_number
+    chat = f"https://wa.me/{number}?text={quote(word + ' ' + short)}" if number else f"«{word} {short}»"
+    return t(lang, "table_friends_text", restaurant=restaurant, link=share, chat=chat)
 
 
 def _import_table(state: DialogState, code: str) -> str:
@@ -1895,8 +1912,9 @@ def _table_reminder(state: DialogState) -> str:
     left = t(state.lang, "table_left", left=money(v["left"])) if v["left"] is not None else ""
     share = _link(f"/table/{state.table_code}")
     web = _web_links({"kind": "copy", "label": t(state.lang, "btn_copy_table"), "url": share})
+    short = (table.info(state.table_code) or {}).get("short")
     return t(state.lang, "table_open", n=len(v["members"]), total=money(v["total"]), left=left,
-             link="" if web else share).strip()
+             link="" if web else share).strip() + (t(state.lang, "table_code_line", short=short) if short else "")
 
 
 # --- профиль гостя ------------------------------------------------------------

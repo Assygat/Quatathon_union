@@ -68,6 +68,29 @@ def _variants(restaurant: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     return tuple(sorted(out, key=lambda v: -len(v[0])))
 
 
+AFTER_QTY = re.compile(r"\s*(?:[×xх*]\s*(\d{1,2})|(\d{1,2})\s*(?:шт\w*|штук\w*|порц\w*|дана)?)(?![\d,])")
+BEFORE_QTY = re.compile(r"(\d{1,2})\s*(?:шт\w*|штук\w*|порц\w*|дана)?\s*$")
+
+
+def find_in(restaurant: str, text: str) -> list[tuple[tuple[str, ...], int]]:
+    """Названия блюд одного ресторана в свободном тексте: «сомян 2 шт и краб-крем ролл» →
+    [((id,), 2), ((id,), 1)]. Для чата общего стола: ищем только в меню этого стола."""
+    t = norm(text)
+    taken: list[tuple[int, int]] = []
+    found: list[tuple[int, tuple[str, ...], int]] = []
+    for name, ids in _variants(restaurant):
+        for m in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?!\w)", t):
+            s, e = m.span()
+            if any(s < b and a < e for a, b in taken):
+                continue
+            after = AFTER_QTY.match(t, e)
+            before = BEFORE_QTY.search(t[max(0, s - 12):s])
+            qty = int(next(g for g in after.groups() if g)) if after else int(before.group(1)) if before else 1
+            taken.append((s, e))
+            found.append((s, ids, min(max(qty, 1), MAX_QTY)))
+    return [(ids, q) for _, ids, q in sorted(found)]
+
+
 def parse(text: str) -> dict | None:
     """{"restaurant", "lang", "lines": [(ids, qty)], "unknown": [текст]} или None, если это не корзина."""
     t = norm(text)

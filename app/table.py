@@ -13,6 +13,9 @@
 - Стол живёт 3 часа. Участников не больше 20. После закрытия менять блюда нельзя
   (организатор может добрать общее). Имена удаляются вместе со столом.
 - Чужие ограничения участники не видят: только сам гость; оператору — короткая пометка.
+- Кроме длинной ссылки у стола есть короткий код из 6 знаков («стол HK47M2»): друг пишет его боту
+  и выбирает блюда прямо в чате (table_chat.py). Код из букв, одинаковых в латинице и кириллице,
+  и цифр 2-9, поэтому его можно набрать с любой раскладки. Неверных кодов не больше 5 за 10 минут.
 """
 
 from __future__ import annotations
@@ -23,11 +26,12 @@ import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from app import diets, hours, menu, profile, rules, storage
-from app.templates import t
+from app.templates import items_text, t
 
 LIFETIME = timedelta(hours=3)
 MAX_MEMBERS = 20
@@ -77,8 +81,12 @@ def _db(write: bool = False):
     try:
         con.execute("PRAGMA secure_delete = ON")     # удалённые имена затираются в файле базы, а не остаются в нём
         con.executescript(SCHEMA)
-        if "summary" not in {c[1] for c in con.execute("PRAGMA table_info(shared_tables)")}:
+        columns = {c[1] for c in con.execute("PRAGMA table_info(shared_tables)")}
+        if "summary" not in columns:
             con.execute("ALTER TABLE shared_tables ADD COLUMN summary TEXT")   # база до 29.12
+        if "short" not in columns:
+            con.execute("ALTER TABLE shared_tables ADD COLUMN short TEXT")     # короткий код, 29.12
+        con.execute("CREATE INDEX IF NOT EXISTS shared_tables_short ON shared_tables(short)")
         con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield con
@@ -165,6 +173,69 @@ def clean_name(name: str) -> str:
 class Created:
     code: str
     owner_key: str
+    short: str = ""
+
+
+# --- короткий код «стол HK47M2» ---------------------------------------------------------------
+# Буквы, которые в латинице и кириллице пишутся одинаково (A В С Е Н К М Р Т Х), и цифры без 0 и 1:
+# гость наберёт код с любой раскладки и не спутает O с 0. 18^6 — около 34 млн вариантов.
+SHORT_LETTERS, SHORT_DIGITS = "ABCEHKMPTX", "23456789"
+SHORT_LEN = 6
+CYR_TO_LAT = str.maketrans("АВСЕНКМРТХавсенкмртх", "ABCEHKMPTXABCEHKMPTX")
+SHORT_IN_TEXT = re.compile(r"(?:^|[\s,.:!])(?:стол\w*|үстел\w*|устел\w*|table)\s*(?:№|#|код\w*|коды)?\s*"
+                           r"([0-9A-Za-zА-Яа-яЁё]{6})(?![0-9A-Za-zА-Яа-яЁё])", re.I)
+WRONG_LIMIT, WRONG_WINDOW, WRONG_GLOBAL = 5, timedelta(minutes=10), 60
+_wrong: dict[str, deque] = {}
+
+
+def _new_short(con) -> str:
+    while True:
+        chars = [secrets.choice(SHORT_LETTERS), secrets.choice(SHORT_DIGITS)] + \
+                [secrets.choice(SHORT_LETTERS + SHORT_DIGITS) for _ in range(SHORT_LEN - 2)]
+        secrets.SystemRandom().shuffle(chars)
+        code = "".join(chars)
+        if not con.execute("SELECT 1 FROM shared_tables WHERE short = ?", (code,)).fetchone():
+            return code
+
+
+def short_in(text: str) -> str | None:
+    """«стол hk47m2», «үстел НК47М2» → «HK47M2». Шесть знаков, хотя бы одна буква и одна цифра
+    (иначе это «стол 5» по диете или «стол закрыт»). Код может быть и неверным: это проверит find_short."""
+    m = SHORT_IN_TEXT.search(text or "")
+    if not m:
+        return None
+    code = m.group(1).translate(CYR_TO_LAT).upper()
+    if not (re.search(r"\d", code) and re.search(r"[A-ZА-ЯЁ]", code)):
+        return None
+    return code
+
+
+def wrong_blocked(user: str) -> bool:
+    """Больше 5 неверных кодов за 10 минут у гостя (или 60 у всех вместе) — коды не принимаем."""
+    edge = _now() - WRONG_WINDOW
+    for q in _wrong.values():
+        while q and q[0] < edge:
+            q.popleft()
+    mine = _wrong.get(user, ())
+    return len(mine) >= WRONG_LIMIT or sum(len(q) for q in _wrong.values()) >= WRONG_GLOBAL
+
+
+def note_wrong(user: str) -> None:
+    _wrong.setdefault(user, deque()).append(_now())
+
+
+def wrong_left(user: str) -> int:
+    return max(WRONG_LIMIT - len(_wrong.get(user, ())), 0)
+
+
+def find_short(code: str) -> str | None:
+    """Короткий код → длинный код стола. None — нет такого или стол устарел."""
+    if not code or set(code) - set(SHORT_LETTERS + SHORT_DIGITS) or len(code) != SHORT_LEN:
+        return None
+    with _db() as con:
+        row = con.execute("SELECT code FROM shared_tables WHERE short = ? AND expires_at >= ?",
+                          (code, _now().isoformat())).fetchone()
+    return row["code"] if row else None
 
 
 def create(restaurant: str, budget: int | None, people: int | None, owner_user: str = "",
@@ -175,10 +246,12 @@ def create(restaurant: str, budget: int | None, people: int | None, owner_user: 
     now = _now()
     with _db(write=True) as con:
         _purge(con)
-        con.execute("INSERT INTO shared_tables VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL)",
+        short = _new_short(con)
+        con.execute("INSERT INTO shared_tables (code, owner_hash, owner_user, restaurant, budget, people, lang, "
+                    "status, created_at, expires_at, summary, short) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, ?)",
                     (code, _hash(key), owner_user, restaurant, budget, people, lang, now.isoformat(),
-                     (now + LIFETIME).isoformat()))
-    return Created(code, key)
+                     (now + LIFETIME).isoformat(), short))
+    return Created(code, key, short)
 
 
 def _table(con, code: str):
@@ -212,7 +285,7 @@ def info(code: str) -> dict | None:
     try:
         with _db() as con:
             row = _table(con, code)
-            return {k: row[k] for k in ("code", "restaurant", "budget", "people", "status", "owner_user", "lang")}
+            return {k: row[k] for k in ("code", "restaurant", "budget", "people", "status", "owner_user", "lang", "short")}
     except TableError:
         return None
 
@@ -251,7 +324,7 @@ def view(code: str, member_secret: str | None = None, owner_key: str | None = No
         "code": code, "status": row["status"], "restaurant": row["restaurant"], "budget": budget,
         "people_planned": row["people"], "members": people, "total": total, "left": left,
         "owner": is_owner(row, owner_key), "expires_in_min": max(0, int((expires - _now()).total_seconds() // 60)),
-        "max_members": MAX_MEMBERS, "me": None,
+        "max_members": MAX_MEMBERS, "me": None, "short": row["short"],
     }
     if me:
         r = json.loads(me["restrictions"])
@@ -312,18 +385,24 @@ def join(code: str, name: str, restrictions: str = "", owner_key: str | None = N
 
 
 def add(code: str, member_secret: str, dish_id: str, qty: int = 1, owner_key: str | None = None,
-        allow_over: bool = False, allergy_ok: bool = False) -> dict:
-    return add_many(code, member_secret, [(dish_id, qty)], owner_key, allow_over, allergy_ok)
+        allow_over: bool = False, allergy_ok: bool = False, lang: str = "ru") -> dict:
+    return add_many(code, member_secret, [(dish_id, qty)], owner_key, allow_over, allergy_ok, lang)
 
 
-def allergy_question(d: menu.Dish, allergens) -> str:
+def allergy_question(d: menu.Dish, allergens, lang: str = "ru") -> str:
     """Тот же вопрос, что в чате: «В описании «Салат «Сарбон»» указано: грецкий орех, а у вас аллергия на орехи»."""
     hits = menu.allergen_hits(d, allergens)
-    on = ", ".join({"рыба": "рыбу", "соя": "сою"}.get(a, a) for a in allergens)
-    named = [w for _, k, w in hits if k == "named"]
+    if lang == "kk":
+        on = items_text(lang, allergens)
+        named = [a for a, k, _ in hits if k == "named"]
+        maybe = [a for a, _, _ in hits]
+    else:
+        on = ", ".join({"рыба": "рыбу", "соя": "сою"}.get(a, a) for a in allergens)
+        named = [w for _, k, w in hits if k == "named"]
+        maybe = [a for a, _, _ in hits]
     if named:
-        return t("ru", "allergy_gate_named", name=d.name, what=", ".join(dict.fromkeys(named)), allergen=on)
-    return t("ru", "allergy_gate_maybe", name=d.name, what=", ".join(a for a, _, _ in hits), allergen=on)
+        return t(lang, "allergy_gate_named", name=d.name, what=items_text(lang, dict.fromkeys(named)), allergen=on)
+    return t(lang, "allergy_gate_maybe", name=d.name, what=items_text(lang, dict.fromkeys(maybe)), allergen=on)
 
 
 def similar_for(d: menu.Dish, f: dict, taken: set[str]) -> menu.Dish | None:
@@ -337,7 +416,7 @@ def similar_for(d: menu.Dish, f: dict, taken: set[str]) -> menu.Dish | None:
 
 
 def add_many(code: str, member_secret: str, lines, owner_key: str | None = None, allow_over: bool = False,
-             allergy_ok: bool = False) -> dict:
+             allergy_ok: bool = False, lang: str = "ru") -> dict:
     """Добавить блюда гостю. Всё или ничего: бюджет проверяется и блюда пишутся в одной транзакции."""
     with _db(write=True) as con:
         row = _table(con, code)
@@ -356,7 +435,7 @@ def add_many(code: str, member_secret: str, lines, owner_key: str | None = None,
             if allergens and menu.allergen_hits(d, allergens) and not allergy_ok:
                 # гость выбрал блюдо со своим аллергеном: не добавляем, а спрашиваем (как в чате)
                 alt = similar_for(d, filters_of(json.loads(me["restrictions"])), set())
-                raise TableError("allergy", allergy_question(d, allergens), 409, {
+                raise TableError("allergy", allergy_question(d, allergens, lang), 409, {
                     "dish": d.id, "similar": {"id": alt.id, "name": alt.name, "price": alt.price} if alt else None})
             if not 1 <= int(qty) <= MAX_QTY:
                 raise TableError("qty", f"Количество от 1 до {MAX_QTY}.")
@@ -390,6 +469,19 @@ def remove(code: str, member_secret: str, item_id: int, owner_key: str | None = 
         if row["status"] != "open" and not (is_owner(row, owner_key) and row["status"] == "closed"):
             raise TableError("closed", "Стол закрыт: менять заказ нельзя.", 409)
         con.execute("DELETE FROM table_items WHERE id = ?", (item_id,))
+
+
+def leave(code: str, member_secret: str) -> None:
+    """«Выйти» в чате: гость уходит из-за стола, его блюда и имя удаляются. После закрытия — нельзя."""
+    with _db(write=True) as con:
+        row = _table(con, code)
+        me = _member(con, code, member_secret)
+        if me is None:
+            return
+        if row["status"] != "open":
+            raise TableError("closed", "Стол закрыт: менять заказ нельзя.", 409)
+        con.execute("DELETE FROM table_items WHERE code = ? AND member_id = ?", (code, me["id"]))
+        con.execute("DELETE FROM table_members WHERE id = ?", (me["id"],))
 
 
 def pick_for(code: str, member_secret: str) -> dict:
