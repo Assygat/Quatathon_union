@@ -25,4 +25,7 @@ a{color:inherit;text-decoration:none}
 .pill.dark{background:var(--nori);color:var(--butter)}.pill.dark:hover{background:var(--nori-2)}
 .pill.line{box-shadow:inset 0 0 0 2px var(--nori)}.pill.line:hover{background:var(--nori);color:var(--butter)}
 :focus-visible{outline:3px solid var(--lacquer);outline-offset:3px}
+/* поля при вводе: тёмная рамка, не красная */
+input:focus,textarea:focus,select:focus{border-color:var(--nori)}
+input:focus-visible,textarea:focus-visible,select:focus-visible{outline-color:var(--nori)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}

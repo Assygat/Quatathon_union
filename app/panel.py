@@ -209,7 +209,8 @@ def card(row: dict) -> dict | None:
     diet = order.get("diet")
     return {
         "id": row["order_id"], "number": f"{row['order_id']:04d}", "status": row["status"],
-        "label": orders.LABELS[row["status"]], "restaurant": row["restaurant"],
+        "label": "Отменён" if row["status"] == orders.REJECTED and (row["reason"] or "").startswith("Отменён")
+                 else orders.LABELS[row["status"]], "restaurant": row["restaurant"],
         "method": "Доставка" if delivery else "Самовывоз",
         "payment": "Карта (имитация)" if row["payment"] == "card" else "Наличные",
         "paid": row["status"] not in (orders.NEW, orders.ACCEPTED, orders.REJECTED) and row["payment"] == "card",

@@ -128,3 +128,21 @@ def test_kazakh_for_six_within_budget_uses_soups_as_meals():
 def test_soup_is_fallback_not_first_choice():
     p = planner.plan("Wok Point", 2, 7000, cuisine="asian")
     assert all(d.course != "суп" for d in p.dishes())
+
+
+# --- 29.12, мелочи: острое не просили — сначала неострые основные, по одному на человека ----------
+
+@pytest.mark.parametrize("restaurant", ["Wok Point", "Taksim Fast Food", "AFSONA", "Sarqyt"])
+def test_not_asked_spicy_means_non_spicy_mains_first(restaurant):
+    p = planner.plan(restaurant, 2, 7000)
+    mains = [(d, q) for d, q in p.lines if d.course in menu.MAIN | {"суп"}]
+    assert sum(q for _, q in mains) == 2                       # по одному основному на человека
+    spicy_left = [d for d in planner._mains(restaurant, dict(cuisine=None, no_spicy=False, allergens=(), avoid=(),
+                  vegetarian=False, diet=(), diet_strict=False), False) if not d.spicy and d.price <= 2800]
+    if spicy_left:                                             # неострое по карману есть — острого в наборе нет
+        assert not any(d.spicy for d, _ in mains)
+
+
+def test_asked_spicy_still_puts_spicy_first():
+    p = planner.plan("Wok Point", 2, 7000, spicy_first=True)
+    assert any(d.spicy for d in p.dishes())

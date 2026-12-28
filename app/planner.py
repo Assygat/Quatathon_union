@@ -148,8 +148,10 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
         pick_from = fresh or [d for d in mains if d.price <= limit] or [cheapest]
         # суп берём, только если основное блюдо не помещается в долю
         # при столе сначала likely, потом ask (diets.rank: меньше — лучше)
+        # острое не просили — сначала неострые основные (острое просили — наоборот)
         dish = max(pick_from, key=lambda d: (tuple(-x for x in diets.rank(d.id, filters["diet"])),
-                                             d.course != "суп" or bool(filters["diet"]), spicy_first and d.spicy,
+                                             d.course != "суп" or bool(filters["diet"]),
+                                             d.spicy if spicy_first else not d.spicy,
                                              d.price, -mains.index(d)))
         _add(result.lines, dish)
         used.add(dish.id)

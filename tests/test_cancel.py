@@ -319,7 +319,7 @@ def test_cancelled_order_out_of_stats_and_labelled():
     c = manager()
     assert c.get("/api/panel/stats").json()["orders"] == 0
     card = c.get("/api/panel/orders").json()["orders"][0]
-    assert card["label"] == "Отменён гостем" and card["next"] == []
+    assert card["label"] == "Отменён" and card["next"] == []
 
 
 def test_old_runtime_db_gets_cancel_column(tmp_path, monkeypatch):

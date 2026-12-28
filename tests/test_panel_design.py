@@ -165,3 +165,9 @@ def test_old_notifications_table_gets_image_column(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "DB", db)
     notices = orders.take_pending("u")
     assert notices[0].text == "старое" and notices[0].image is None
+
+
+def test_last_stage_is_called_finished_and_cancel_is_called_cancelled():
+    js = (STATIC / "panel.js").read_text(encoding="utf-8")
+    assert '"В пути", "Завершены"]' in js and '"Готово"]' not in js
+    assert orders.LABELS[orders.CANCELLED] == "Отменён"

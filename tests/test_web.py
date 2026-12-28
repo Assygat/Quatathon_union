@@ -222,3 +222,19 @@ def test_brand_files_for_pages_are_served():
     c = client()
     assert c.get("/brand/tokens.css").status_code == 200
     assert c.get("/brand/img/icon.jpg").status_code == 200
+
+
+# --- 29.12, мелочи ------------------------------------------------------------------------------
+
+def test_manager_note_in_chat_is_calm_not_error():
+    js = (Path(__file__).resolve().parent.parent / "app" / "static" / "chat.js").read_text(encoding="utf-8")
+    css = (Path(__file__).resolve().parent.parent / "app" / "static" / "chat.css").read_text(encoding="utf-8")
+    assert 'who: "info", text: r.data.note' in js                   # «Сообщение передано менеджеру»
+    info = css.split(".msg.info {", 1)[1].split("}", 1)[0]
+    assert "FBE3E6" not in info and "--error" not in info and "var(--muted)" in info
+
+
+def test_fields_focus_frame_is_nori_not_red():
+    tokens = (Path(__file__).resolve().parent.parent / "design" / "tokens.css").read_text(encoding="utf-8")
+    assert "input:focus-visible,textarea:focus-visible,select:focus-visible{outline-color:var(--nori)}" in tokens
+    assert "--nori:#12302A" in tokens

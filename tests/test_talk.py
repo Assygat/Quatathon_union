@@ -212,7 +212,7 @@ def test_web_chat_talk_both_ways(monkeypatch):
 
 def test_chat_js_shows_note_for_silent_reply():
     js = (Path(__file__).resolve().parent.parent / "app" / "static" / "chat.js").read_text(encoding="utf-8")
-    assert "r.data.error || r.data.note" in js
+    assert 'who: "info", text: r.data.note' in js        # подпись спокойная, не как ошибка
 
 
 # --- 24 часа ------------------------------------------------------------------------------

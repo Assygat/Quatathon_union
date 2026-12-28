@@ -46,7 +46,7 @@ STATUSES = (NEW, ACCEPTED, PAID, COOKING, DELIVERING, READY, COMPLETED, REJECTED
 CLOSED = (REJECTED, CANCELLED)       # в выручку и популярные блюда не идут
 LABELS = {NEW: "Новый", ACCEPTED: "Принят", PAID: "Оплачен", COOKING: "Готовится", DELIVERING: "В пути",
           READY: "Готов к выдаче", COMPLETED: "Выполнен", REJECTED: "Отклонён",
-          CANCELLED: "Отменён гостем"}
+          CANCELLED: "Отменён"}
 # кнопка панели: что делает следующий шаг
 ACTIONS = {ACCEPTED: "Принять", COOKING: "Начать готовить", DELIVERING: "Передать курьеру",
            READY: "Готов к выдаче", COMPLETED: "Выполнен", REJECTED: "Отклонить"}

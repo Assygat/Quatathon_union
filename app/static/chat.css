@@ -130,6 +130,16 @@ body {
   border-radius: 10px;
 }
 
+/* служебная подпись («Сообщение передано менеджеру»): спокойная, без розового фона */
+.msg.info {
+  align-self: center;
+  max-width: 100%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 2px 8px;
+}
+
 .msg.pending { color: var(--muted); }
 .msg.pending .dots::after {
   content: "…";
