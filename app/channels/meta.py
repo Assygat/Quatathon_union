@@ -65,13 +65,13 @@ def remember(user_id: str, wa_id: str, at: float | None = None) -> None:
                 del _recent[k]
 
 
-def notify(user_id: str, text: str, options) -> bool:
+def notify(user_id: str, text: str, options, image: str | None = None) -> bool:
     """Уведомление о статусе заказа: отправляем, только пока открыто окно 24 часа."""
     with _recent_lock:
         wa_id, seen = _recent.get(user_id, ("", 0.0))
     if not wa_id or time.monotonic() - seen > WINDOW:
         return False
-    return deliver(wa_id, engine.Reply(text, options=tuple(options), numbered=bool(options)))
+    return deliver(wa_id, engine.Reply(text, receipt_url=image, options=tuple(options), numbered=bool(options)))
 
 
 _alt_format: set[str] = set()      # хеши номеров, которые Meta приняла только в запасном виде; в памяти

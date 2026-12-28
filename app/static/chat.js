@@ -444,7 +444,7 @@
       .then(function (data) {
         (data.notices || []).forEach(function (n) {
           if (n.options && n.options.length) clearOptions();
-          add({ who: "bot", text: n.text, options: n.options || [] });
+          add({ who: "bot", text: n.text, receipt: n.receipt || null, options: n.options || [] });
         });
       })
       .catch(function () { /* нет связи: спросим в следующий раз */ });

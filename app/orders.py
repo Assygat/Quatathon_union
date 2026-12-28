@@ -63,13 +63,13 @@ CREATE TABLE IF NOT EXISTS order_flow (
 CREATE INDEX IF NOT EXISTS order_flow_rest ON order_flow (restaurant, status);
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT, order_id INTEGER, at TEXT, text TEXT,
-    options TEXT, delivered INTEGER NOT NULL DEFAULT 0
+    options TEXT, delivered INTEGER NOT NULL DEFAULT 0, image TEXT
 );
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, delivered);
 """
 
-# канал → отправить(user_id, текст, кнопки) -> отправлено ли. Регистрирует сам канал.
-SENDERS: dict[str, Callable[[str, str, list[tuple[str, str]]], bool]] = {}
+# канал → отправить(user_id, текст, кнопки, image=путь к картинке) -> отправлено ли. Регистрирует сам канал.
+SENDERS: dict[str, Callable[..., bool]] = {}
 
 
 class OrderError(Exception):
@@ -84,6 +84,7 @@ class Notice:
     order_id: int
     text: str
     options: list[tuple[str, str]]
+    image: str | None = None      # путь к картинке чека (/receipt/….png)
 
 
 def _stamp() -> str:
@@ -97,6 +98,8 @@ def _db():
         con.executescript(SCHEMA)
         if "cancel_req" not in {r[1] for r in con.execute("PRAGMA table_info(order_flow)")}:
             con.execute("ALTER TABLE order_flow ADD COLUMN cancel_req TEXT")   # база до 28.12
+        if "image" not in {r[1] for r in con.execute("PRAGMA table_info(notifications)")}:
+            con.execute("ALTER TABLE notifications ADD COLUMN image TEXT")     # чек картинкой из панели
         yield con
 
 
@@ -347,34 +350,50 @@ def _notify(row: dict, order: dict | None) -> None:
     _send(row, order, text, options)
 
 
-def _send(row: dict, order: dict | None, text: str, options: list[tuple[str, str]]) -> None:
+def _send(row: dict, order: dict | None, text: str, options: list[tuple[str, str]], image: str | None = None) -> bool:
     """Уведомление гостю: сразу в канал, если он умеет, иначе ждёт следующего ответа или опроса веб-чата."""
     if not order or not row.get("user_id") or not text:
-        return
+        return False
     with _db() as con:
-        nid = con.execute("INSERT INTO notifications (user_id, order_id, at, text, options) VALUES (?,?,?,?,?)",
-                          (row["user_id"], row["order_id"], _stamp(), text, json.dumps(options))).lastrowid
+        nid = con.execute("INSERT INTO notifications (user_id, order_id, at, text, options, image) VALUES (?,?,?,?,?,?)",
+                          (row["user_id"], row["order_id"], _stamp(), text, json.dumps(options), image)).lastrowid
     sender = SENDERS.get(row.get("channel") or "")
     sent = False
     if sender:
         try:
-            sent = bool(sender(row["user_id"], text, options))
+            sent = bool(sender(row["user_id"], text, options, image=image))
         except Exception:
             log.exception("Уведомление по заказу №%04d не отправилось", row["order_id"])
     if sent:
         with _db() as con:
             con.execute("UPDATE notifications SET delivered = 1 WHERE id = ?", (nid,))
+    return sent
+
+
+def send_receipt(order_id: int, restaurant: str | None = None) -> bool:
+    """Кнопка панели «Отправить чек»: картинка чека гостю. True — ушла сразу, False — ждёт гостя (веб-чат, окно 24 часа)."""
+    order = storage.get_order(order_id)
+    token = storage.receipt_token(order_id)
+    row = get(order_id)
+    if not row or not order or (restaurant and row["restaurant"] != restaurant):
+        raise OrderError("not_found", "Заказ не найден.", 404)
+    if not token:
+        raise OrderError("no_receipt", "У этого заказа нет чека.", 404)
+    if not row.get("user_id"):
+        raise OrderError("no_guest", "Гость попросил забыть его: отправить некуда.")
+    text = t(order.get("lang") or "ru", "st_receipt", number=f"{order_id:04d}")
+    return _send(row, order, text, [], image=f"/receipt/{token}.png")
 
 
 def take_pending(user_id: str) -> list[Notice]:
     """Неотправленные уведомления гостя: отдаём один раз и помечаем отправленными."""
     with _db() as con:
-        rows = con.execute("SELECT id, order_id, text, options FROM notifications WHERE user_id = ? AND delivered = 0 "
+        rows = con.execute("SELECT id, order_id, text, options, image FROM notifications WHERE user_id = ? AND delivered = 0 "
                            "ORDER BY id", (user_id,)).fetchall()
         if rows:
             con.execute(f"UPDATE notifications SET delivered = 1 WHERE id IN ({','.join('?' * len(rows))})",
                         [r[0] for r in rows])
-    return [Notice(r[0], r[1], r[2], [tuple(o) for o in json.loads(r[3] or "[]")]) for r in rows]
+    return [Notice(r[0], r[1], r[2], [tuple(o) for o in json.loads(r[3] or "[]")], r[4]) for r in rows]
 
 
 def forget(user_id: str) -> None:

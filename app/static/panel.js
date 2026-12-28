@@ -1,31 +1,31 @@
-// Панель менеджера: вход, заказы по этапам, смена статуса, аналитика.
-// Данные только с сервера (/api/panel/*). Карточка перерисовывается, только если заказ изменился:
-// так опрос раз в 5 секунд не стирает введённую цену доставки или причину отказа.
+// Панель менеджера по макету design/panel.html: этапы цифрами → очередь слева → заказ по центру →
+// разговор с гостем справа. Все данные с сервера (/api/panel/*), текст выводится только через
+// textContent: имя блюда, адрес или сообщение гостя не могут стать HTML.
+// Опрос раз в 5 секунд. Лист заказа перерисовывается, только если заказ изменился и менеджер
+// ничего не вводит: цена доставки и причина отказа не стираются.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 const TZ = "Asia/Aqtobe";
 const POLL_MS = 5000;
-const COLS = [
-  { key: "new", title: "Новые", empty: "Новых заказов нет. Новый появится сам, со звуком.",
-    match: (o) => o.status === "new" && !o.preorder, sort: (a, b) => a.id - b.id },
-  { key: "pre", title: "Предзаказы", empty: "Предзаказов нет.",
-    match: (o) => o.preorder && ["new", "accepted", "paid"].includes(o.status), sort: byTime },
-  { key: "cook", title: "Готовятся", empty: "Сейчас ничего не готовится.",
-    match: (o) => (!o.preorder && ["accepted", "paid"].includes(o.status)) || o.status === "cooking", sort: byTime },
-  { key: "way", title: "В пути и к выдаче", empty: "Ничего не ждёт курьера или гостя.",
-    match: (o) => ["delivering", "ready"].includes(o.status), sort: byTime },
-  { key: "done", title: "Готово", empty: "Выполненных заказов пока нет.",
-    match: (o) => ["completed", "rejected"].includes(o.status), sort: (a, b) => b.id - a.id, limit: 30 },
+const STAGES = ["Новые", "Ждут оплату", "Готовятся", "В пути", "Готово"];
+const EMPTY = [
+  "Новых заказов нет. Новый появится сам, со звуком.",
+  "Никто не ждёт оплату.",
+  "Сейчас ничего не готовится.",
+  "Ничего не ждёт курьера или гостя.",
+  "Выполненных заказов пока нет.",
 ];
+const GO = { accepted: "Принять заказ", cooking: "Начать готовить", delivering: "Передать курьеру",
+  ready: "Готов к выдаче", completed: "Заказ выдан" };
 const QUICK_REASONS = ["Блюдо закончилось", "Не успеваем к этому времени", "Адрес вне зоны доставки", "Ресторан закрыт"];
 
 const ui = {
-  restaurants: [], rest: localStorage.getItem("panel.rest") || "", col: "new", known: null,
-  cards: new Map(), fresh: new Map(), sound: localStorage.getItem("panel.sound") !== "off", timer: null, audio: null,
+  restaurants: [], rest: localStorage.getItem("panel.rest") || "", stage: 0, sel: null, list: [],
+  known: null, fresh: new Map(), sound: localStorage.getItem("panel.sound") !== "off",
+  timer: null, audio: null, sheetSig: "", queueSig: "", hold: false,
+  open: parseInt(new URLSearchParams(location.search).get("order") || "", 10) || null,   // /panel?order=12
 };
-
-function byTime(a, b) { return (a.ready_at || "").localeCompare(b.ready_at || "") || a.id - b.id; }
 
 function money(n) {
   return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00a0") + "\u00a0₸";
@@ -47,8 +47,7 @@ function el(tag, attrs, ...kids) {
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
-    credentials: "same-origin",
-    ...options,
+    credentials: "same-origin", ...options,
     headers: { "Content-Type": "application/json", "X-Panel": "1", ...(options.headers || {}) },
   });
   let data = {};
@@ -56,25 +55,18 @@ async function api(path, options = {}) {
   return { status: res.status, data };
 }
 
+function restQuery(sep = "?") { return ui.rest ? sep + "restaurant=" + encodeURIComponent(ui.rest) : ""; }
+
 // --- время -------------------------------------------------------------------------------
 
 const timeFmt = new Intl.DateTimeFormat("ru-RU", { timeZone: TZ, hour: "2-digit", minute: "2-digit" });
 const dayFmt = new Intl.DateTimeFormat("ru-RU", { timeZone: TZ, day: "numeric", month: "short" });
 const keyFmt = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
 
-function when(iso) {
-  if (!iso) return "как можно скорее";
-  const d = new Date(iso);
-  const today = keyFmt.format(new Date()) === keyFmt.format(d);
-  return today ? "к " + timeFmt.format(d) : dayFmt.format(d).replace(".", "") + ", " + timeFmt.format(d);
-}
-
+function hhmm(iso) { return iso ? timeFmt.format(new Date(iso)) : "—"; }
+function isToday(iso) { return !iso || keyFmt.format(new Date()) === keyFmt.format(new Date(iso)); }
+function day(iso) { return dayFmt.format(new Date(iso)).replace(".", ""); }
 function minutesSince(iso) { return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000)); }
-
-function waitText(iso) {
-  const m = minutesSince(iso);
-  return m < 1 ? "только что" : m < 60 ? `ждёт ${m} мин` : `ждёт ${Math.floor(m / 60)} ч ${m % 60} мин`;
-}
 
 // --- звук и объявления -------------------------------------------------------------------
 
@@ -103,12 +95,12 @@ function announce(text) { $("live").textContent = text; }
 
 let toastTimer = null;
 function toast(text, error = false) {
-  const t = $("toast");
-  t.textContent = text;
-  t.classList.toggle("error", error);
-  t.hidden = false;
+  const box = $("toast");
+  box.textContent = text;
+  box.classList.toggle("error", error);
+  box.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, error ? 6000 : 3500);
+  toastTimer = setTimeout(() => { box.hidden = true; }, error ? 6000 : 3500);
 }
 
 // --- вход --------------------------------------------------------------------------------
@@ -116,6 +108,7 @@ function toast(text, error = false) {
 function showLogin(message = "") {
   stopPolling();
   $("tools").hidden = true;
+  $("nav").hidden = true;
   $("orders-view").hidden = true;
   $("stats-view").hidden = true;
   $("login").hidden = false;
@@ -151,7 +144,7 @@ async function onLogin(event) {
 async function logout() {
   await api("/api/panel/logout", { method: "POST" });
   ui.known = null;
-  ui.cards.clear();
+  ui.sel = null;
   showLogin("Вы вышли из панели.");
 }
 
@@ -163,32 +156,29 @@ function route() {
   const v = view();
   $("orders-view").hidden = v !== "orders";
   $("stats-view").hidden = v !== "stats";
-  $("tab-orders").toggleAttribute("aria-current", v === "orders");
-  $("tab-stats").toggleAttribute("aria-current", v === "stats");
-  if (v === "orders") $("tab-orders").setAttribute("aria-current", "page");
-  else $("tab-stats").setAttribute("aria-current", "page");
-  if (v === "stats") loadStats();
-  else loadOrders();
+  for (const [id, on] of [["tab-orders", v === "orders"], ["tab-stats", v === "stats"]]) {
+    $(id).classList.toggle("on", on);
+    if (on) $(id).setAttribute("aria-current", "page"); else $(id).removeAttribute("aria-current");
+  }
+  if (v === "stats") loadStats(); else loadOrders();
 }
 
 async function start() {
   const { status, data } = await api("/api/panel/me");
   if (status === 404) {
     $("login").hidden = false;
-    $("login-form").replaceChildren(el("h2", { text: "Панель выключена" }),
-      el("p", { class: "muted", text: "Администратор не задал пароль панели (PANEL_PASSWORD)." }));
+    $("login-form").replaceChildren(el("p", { class: "hint", text: "Панель выключена: администратор не задал пароль (PANEL_PASSWORD)." }));
     return;
   }
   if (status !== 200) { showLogin(); return; }
   ui.restaurants = data.restaurants;
   if (ui.rest && !ui.restaurants.includes(ui.rest)) ui.rest = "";
-  const select = $("rest");
-  select.replaceChildren(el("option", { value: "", text: "Все рестораны" }),
+  $("rest").replaceChildren(el("option", { value: "", text: "Все рестораны" }),
     ...ui.restaurants.map((r) => el("option", { value: r, text: r })));
-  select.value = ui.rest;
+  $("rest").value = ui.rest;
   $("tools").hidden = false;
+  $("nav").hidden = false;
   $("login").hidden = true;
-  buildBoard();
   route();
   startPolling();
 }
@@ -203,43 +193,21 @@ function startPolling() {
 
 function stopPolling() { if (ui.timer) clearInterval(ui.timer); ui.timer = null; }
 
-// --- доска заказов -----------------------------------------------------------------------
+// --- заказы ------------------------------------------------------------------------------
 
-function buildBoard() {
-  const tabs = $("col-tabs");
-  const board = $("board");
-  tabs.replaceChildren();
-  board.replaceChildren();
-  COLS.forEach((c, i) => {
-    tabs.append(el("button", {
-      type: "button", role: "tab", id: `tab-${c.key}`, "aria-controls": `col-${c.key}`, class: "col-tab",
-      "aria-selected": String(c.key === ui.col), tabindex: c.key === ui.col ? "0" : "-1",
-      onclick: () => selectCol(c.key), onkeydown: (e) => tabKeys(e, i),
-    }, c.title, el("span", { class: "n", id: `tabn-${c.key}` })));
-    board.append(el("section", {
-      class: `col ${c.key}${c.key === ui.col ? " active" : ""}`, id: `col-${c.key}`, role: "tabpanel",
-      "aria-labelledby": `head-${c.key}`,
-    }, el("div", { class: "col-head" }, el("h2", { id: `head-${c.key}`, text: c.title }),
-      el("span", { class: "col-count", id: `count-${c.key}`, "aria-label": "Заказов" })),
-    el("div", { class: "list", id: `list-${c.key}` })));
-  });
+function stageOf(o) {
+  if (o.status === "new") return 0;
+  if (o.status === "accepted" && o.waiting_payment) return 1;
+  if (["accepted", "paid", "cooking"].includes(o.status)) return 2;
+  if (["delivering", "ready"].includes(o.status)) return 3;
+  return 4;
 }
 
-function tabKeys(e, i) {
-  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-  const next = COLS[(i + (e.key === "ArrowRight" ? 1 : COLS.length - 1)) % COLS.length];
-  selectCol(next.key);
-  $(`tab-${next.key}`).focus();
-}
-
-function selectCol(key) {
-  ui.col = key;
-  COLS.forEach((c) => {
-    const tab = $(`tab-${c.key}`);
-    tab.setAttribute("aria-selected", String(c.key === key));
-    tab.tabIndex = c.key === key ? 0 : -1;
-    $(`col-${c.key}`).classList.toggle("active", c.key === key);
-  });
+function inStage(i) {
+  const list = ui.list.filter((o) => stageOf(o) === i);
+  if (i === 4) return list.sort((a, b) => b.id - a.id).slice(0, 30);
+  if (i === 0) return list.sort((a, b) => a.id - b.id);
+  return list.sort((a, b) => (a.ready_at || "").localeCompare(b.ready_at || "") || a.id - b.id);
 }
 
 let loading = false;
@@ -247,11 +215,10 @@ async function loadOrders() {
   if (loading) return;
   loading = true;
   try {
-    const q = ui.rest ? "?restaurant=" + encodeURIComponent(ui.rest) : "";
-    const { status, data } = await api("/api/panel/orders" + q);
+    const { status, data } = await api("/api/panel/orders" + restQuery());
     if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
     if (status !== 200) return;
-    renderOrders(data.orders);
+    takeOrders(data.orders);
   } catch (_) {
     toast("Нет связи с сервером. Пробую снова…", true);
   } finally {
@@ -259,7 +226,7 @@ async function loadOrders() {
   }
 }
 
-function renderOrders(list) {
+function takeOrders(list) {
   const newOnes = list.filter((o) => o.status === "new");
   if (ui.known) {
     const appeared = newOnes.filter((o) => !ui.known.has(o.id));
@@ -270,153 +237,227 @@ function renderOrders(list) {
     }
   }
   ui.known = new Set(list.map((o) => o.id));
-  for (const [id, t] of ui.fresh) if (Date.now() - t > 60000) ui.fresh.delete(id);
-
+  ui.list = list;
+  const wanted = ui.open && list.find((o) => o.id === ui.open);
+  if (wanted) { ui.stage = stageOf(wanted); ui.sel = wanted.id; ui.open = null; }
   document.title = (newOnes.length ? `(${newOnes.length}) ` : "") + "Панель заказов · ДЕМО";
-  const badge = $("new-count");
-  badge.hidden = !newOnes.length;
-  badge.textContent = newOnes.length ? String(newOnes.length) : "";
+  $("new-count").hidden = !newOnes.length;
+  $("new-count").textContent = newOnes.length ? String(newOnes.length) : "";
+  draw();
+}
 
-  const seen = new Set();
-  for (const c of COLS) {
-    let items = list.filter(c.match).sort(c.sort);
-    const total = items.length;
-    if (c.limit) items = items.slice(0, c.limit);
-    const nodes = items.map((o) => { seen.add(o.id); return cardNode(o); });
-    const box = $(`list-${c.key}`);
-    if (!nodes.length) nodes.push(el("p", { class: "empty", text: c.empty }));
-    const same = box.children.length === nodes.length && nodes.every((n, i) => box.children[i] === n);
-    if (!same) box.replaceChildren(...nodes);
-    $(`count-${c.key}`).textContent = String(total);
-    $(`count-${c.key}`).dataset.n = String(total);
-    $(`tabn-${c.key}`).textContent = String(total);
+function selected() { return ui.list.find((o) => o.id === ui.sel) || null; }
+
+function draw() {
+  const stageList = inStage(ui.stage);
+  // менеджер вводит цену или причину: выбранный заказ не меняем, даже если он ушёл на другой этап
+  if (!ui.hold && !stageList.some((o) => o.id === ui.sel)) ui.sel = stageList.length ? stageList[0].id : null;
+  drawStages();
+  drawQueue(stageList);
+  drawSheet();
+}
+
+function drawStages() {
+  const box = $("stages");
+  box.replaceChildren(...STAGES.map((title, i) => el("button", {
+    type: "button", role: "tab", class: i === ui.stage ? "on" : null, "aria-selected": String(i === ui.stage),
+    onclick: () => { ui.stage = i; ui.sel = null; ui.hold = false; draw(); },
+  }, el("b", { text: String(ui.list.filter((o) => stageOf(o) === i).length) }), title)));
+}
+
+function rowNote(o) {
+  if (o.cancel_requested) return { text: "просит отменить", wait: true };
+  if (o.status === "new") {
+    const m = minutesSince(o.created_at);
+    return { text: (o.preorder ? "Предзаказ, " : "") + (m < 1 ? "только что" : `ждёт ${m} мин`), wait: m >= 1 || o.preorder };
   }
-  for (const id of [...ui.cards.keys()]) if (!seen.has(id)) ui.cards.delete(id);
-  tick();
+  if (stageOf(o) === 4) return { text: o.label, wait: false };
+  return { text: (o.preorder ? "Предзаказ, " : "") + o.method, wait: false };
 }
 
-function cardNode(o) {
-  const sig = JSON.stringify(o) + (ui.fresh.has(o.id) ? "*" : "") + (ui.rest ? "" : "all");
-  const cached = ui.cards.get(o.id);
-  if (cached && (cached.sig === sig || cached.busy)) return cached.node;
-  const node = buildCard(o);
-  ui.cards.set(o.id, { sig, node, busy: false });
-  return node;
+function drawQueue(list) {
+  const sig = JSON.stringify([ui.stage, ui.sel, list.map((o) => [o.id, o.status, o.to_pay, rowNote(o).text, ui.fresh.has(o.id)])]);
+  if (sig === ui.queueSig) return;
+  ui.queueSig = sig;
+  const box = $("queue");
+  if (!list.length) { box.replaceChildren(el("p", { class: "empty", text: EMPTY[ui.stage] })); return; }
+  box.replaceChildren(...list.map((o) => {
+    const note = rowNote(o);
+    const fresh = ui.fresh.has(o.id) && Date.now() - ui.fresh.get(o.id) < 4000;
+    return el("button", {
+      type: "button", class: "row" + (o.id === ui.sel ? " on" : "") + (fresh ? " fresh" : ""),
+      "aria-current": o.id === ui.sel ? "true" : null, "aria-label": `Заказ ${o.number}, ${o.restaurant}, ${money(o.to_pay)}`,
+      onclick: () => {
+        ui.sel = o.id;
+        ui.hold = false;
+        draw();
+        if (matchMedia("(max-width: 760px)").matches) $("body").scrollIntoView({ behavior: "smooth", block: "start" });
+      },
+    },
+    el("time", { datetime: o.ready_at || "" }, hhmm(o.ready_at), isToday(o.ready_at) ? null : el("small", { text: day(o.ready_at) })),
+    el("strong", { text: o.restaurant }),
+    el("i", { class: "num", text: money(o.to_pay) }),
+    el("span", { class: note.wait ? "wait" : null, text: note.text }));
+  }));
 }
 
-function buildCard(o) {
-  const chips = [el("li", { class: "chip", text: o.method }), el("li", { class: "chip", text: o.payment })];
-  if (o.status === "new") chips.push(el("li", { class: "chip wait", "data-created": o.created_at, text: waitText(o.created_at) }));
-  else chips.push(el("li", { class: `chip ${o.paid && o.status === "paid" ? "paid" : "status"}`,
-    text: o.waiting_payment ? "Ждёт оплату" : o.label }));
-  if (o.preorder) chips.push(el("li", { class: "chip", text: "Предзаказ" }));
-  if (!ui.rest) chips.push(el("li", { class: "chip", text: o.restaurant }));
+// --- лист заказа -------------------------------------------------------------------------
 
+function steps(o) {
+  const names = ["Новый", o.status === "paid" ? "Оплачен" : "Принят", "Готовится",
+    o.method === "Доставка" ? "В пути" : "К выдаче", "Выполнен"];
+  const at = { new: 0, accepted: 1, paid: 1, cooking: 2, delivering: 3, ready: 3, completed: 5 }[o.status];
+  return el("ol", { class: "steps", "aria-label": "Этапы заказа" }, names.map((n, i) =>
+    el("li", { class: i < at ? "done" : i === at ? "now" : null, "aria-current": i === at ? "step" : null, text: n })));
+}
+
+function line(name, qty, sum, extra = false) {
+  return el("div", { class: extra ? "extra" : null },
+    el("span", {}, name, qty > 1 ? el("b", { text: "×" + qty }) : null), el("span", { class: "num", text: money(sum) }));
+}
+
+function drawSheet() {
+  const o = selected();
+  const sig = JSON.stringify(o);
+  if (ui.hold && o && sig !== ui.sheetSig && (JSON.parse(ui.sheetSig || "null") || {}).status === o.status) return;
+  if (sig === ui.sheetSig) return;
+  ui.sheetSig = sig;
+  ui.hold = false;
+  const body = $("body");
+  const act = $("act");
+  if (!o) {
+    body.replaceChildren(el("div", { class: "blank" }, el("div", {},
+      el("h1", { class: "serif", text: "Здесь пусто" }), el("p", { text: EMPTY[ui.stage] }))));
+    act.replaceChildren();
+    act.hidden = true;
+    drawTalk(null);
+    return;
+  }
+  act.hidden = false;
+  const delivery = o.method === "Доставка";
+  const kids = [];
+  kids.push(el("div", { class: "head" },
+    el("div", {}, el("h1", { class: "serif num", text: "№" + o.number }),
+      el("p", { text: `${o.restaurant}, ${o.method.toLowerCase()}` + (o.preorder ? ", предзаказ" : "") })),
+    el("div", { class: "due" }, delivery ? "Доставить к" : "Выдать к", el("b", { text: hhmm(o.ready_at) }),
+      isToday(o.ready_at) ? null : el("small", { text: day(o.ready_at) }))));
+  if (["rejected", "cancelled"].includes(o.status)) {
+    kids.push(el("div", { class: "alert closed" }, o.status === "cancelled" ? "Гость отменил заказ" : "Заказ отклонён",
+      o.reason ? el("small", { text: "Причина: " + o.reason }) : null));
+  } else {
+    kids.push(steps(o));
+  }
+  if (o.cancel_requested) {
+    kids.push(el("div", { class: "alert" }, "Гость просит отменить заказ",
+      el("small", { text: "Решите ниже: отменить или оставить в силе. Гость получит ответ в чате." })));
+  }
+  if (o.allergens.length) {
+    kids.push(el("div", { class: "alert" }, "Аллергия: " + o.allergens.join(", "),
+      el("small", { text: o.status === "new" ? "Проверьте состав на кухне до того, как принять заказ"
+        : "Перед готовкой ещё раз проверьте состав на кухне" })));
+  }
+  if (o.diet) {
+    kids.push(el("div", { class: "alert soft" }, o.diet,
+      o.diet_ask.length ? el("small", { text: "Уточнить на кухне: " + o.diet_ask.join(", ") }) : null));
+  }
   const soft = [];
   if (o.avoid.length) soft.push("Без: " + o.avoid.join(", "));
-  if (o.no_spicy) soft.push("Без острого");
-  if (o.vegetarian) soft.push("Вегетарианское");
+  if (o.no_spicy) soft.push("без острого");
+  if (o.vegetarian) soft.push("вегетарианское");
+  if (soft.length) kids.push(el("div", { class: "alert soft", text: soft.join(" · ") }));
 
-  const lines = o.groups.length
-    ? o.groups.map((g) => el("div", { class: "group" },
-        el("div", { class: "group-head" }, el("span", { text: g.name }), el("span", { class: "price", text: money(g.sum) })),
-        g.note ? el("div", { class: "group-note", text: g.note }) : null,
-        el("ul", { class: "lines" }, g.items.map(lineNode))))
-    : [el("ul", { class: "lines" }, o.items.map(lineNode))];
+  const items = el("div", { class: "items" });
+  if (o.groups.length) {
+    for (const g of o.groups) {
+      items.append(el("div", { class: "who" }, el("span", {}, g.name, g.note ? el("small", { text: g.note }) : null),
+        el("span", { class: "num", text: money(g.sum) })));
+      g.items.forEach((i) => items.append(line(i.name, i.qty, i.sum)));
+    }
+  } else {
+    o.items.forEach((i) => items.append(line(i.name, i.qty, i.sum)));
+  }
+  if (o.fee) items.append(line("Доставка", 1, o.fee, true));
+  kids.push(items);
 
-  const info = el("dl", { class: "info" });
-  const addInfo = (k, v) => { if (v) info.append(el("dt", { text: k }), el("dd", { text: v })); };
-  addInfo("Адрес", o.address ? o.address + (o.zone ? `, ${o.zone}` : "") : null);
-  addInfo("Филиал", o.branch);
-  if (o.people) addInfo("Гостей", String(o.people));
-
-  const node = el("article", {
-    class: "order" + (ui.fresh.has(o.id) ? " fresh" : ""), id: `order-${o.id}`, tabindex: "-1",
-    "aria-label": `Заказ ${o.number}, ${o.label}`,
-  },
-    el("div", { class: "o-head" },
-      el("span", { class: "o-num", text: "№" + o.number }),
-      el("span", { class: "o-sum", text: money(o.to_pay) }),
-      el("span", { class: "o-when", text: when(o.ready_at) }),
-      el("span", { class: "o-fee", text: o.fee ? `в т.ч. доставка ${money(o.fee)}` : o.needs_fee ? "+ доставка" : "" })),
-    el("ul", { class: "chips" }, chips),
-    o.allergens.length ? el("p", { class: "alert allergy", text: "Аллергия: " + o.allergens.join(", ") }) : null,
-    o.diet ? el("p", { class: "alert diet", text: o.diet + (o.diet_ask.length ? " · уточнить на кухне: " + o.diet_ask.join(", ") : "") }) : null,
-    soft.length ? el("p", { class: "alert soft", text: soft.join(" · ") }) : null,
-    lines,
-    info.children.length ? info : null,
-    o.ask_kitchen.length ? el("p", { class: "ask", text: "Уточнить на кухне состав: " + o.ask_kitchen.map((n) => `«${n}»`).join(", ") }) : null,
-    o.reason ? el("p", { class: "reason", text: "Отклонён: " + o.reason }) : null,
-    o.status === "completed" ? el("p", { class: "rating" },
-      o.rating ? [el("strong", { text: `Оценка ${o.rating} из 5` }), o.comment ? ` · «${o.comment}»` : ""] : "Оценки пока нет") : null,
-    actionsNode(o));
-  return node;
-}
-
-function lineNode(i) {
-  return el("li", {}, el("span", {}, i.name + " ", el("span", { class: "qty", text: "×" + i.qty })),
-    el("span", { class: "price", text: money(i.sum) }));
-}
-
-function actionsNode(o) {
-  const box = el("div", { class: "actions" });
-  if (o.waiting_payment) box.append(el("p", { class: "note-wait", text: "Ждём оплату гостя (имитация). Ссылку бот уже отправил." }));
-  const main = o.next.find((n) => n.to !== "rejected");
-  const canReject = o.next.some((n) => n.to === "rejected");
   let fee = null;
+  const main = o.next.find((n) => n.to !== "rejected");
+  const total = el("b", { class: "num", text: money(o.to_pay) });
   if (o.needs_fee && main) {
-    const id = `fee-${o.id}`;
-    fee = el("input", { id, type: "number", inputmode: "numeric", min: "1", max: "20000", step: "10", placeholder: "например, 800",
-      "aria-describedby": `${id}-hint` });
-    box.append(el("div", { class: "fee" },
-      el("label", { for: id, text: "Цена доставки, ₸" }),
-      el("div", { class: "fee-row" }, fee),
-      el("p", { class: "fee-hint", id: `${id}-hint`, text: "Сумма ниже порога бесплатной доставки. Гость увидит цену отдельной строкой." })));
+    fee = el("input", { id: "fee", type: "text", inputmode: "numeric", maxlength: "5", placeholder: "800",
+      autocomplete: "off", "aria-describedby": "fee-hint" });
+    fee.addEventListener("input", () => {
+      fee.removeAttribute("aria-invalid");
+      const v = parseInt(fee.value.replace(/\D/g, ""), 10) || 0;
+      total.textContent = money(o.total + v);
+      ui.hold = !!fee.value;
+    });
+    kids.push(el("label", { class: "fee", for: "fee" },
+      el("span", {}, "Цена доставки, ₸", el("small", { id: "fee-hint", text: "Ниже порога бесплатной. Гость увидит её отдельной строкой." })), fee));
   }
-  if (main) {
-    box.append(el("button", { type: "button", class: "primary", text: main.label,
-      onclick: (e) => act(o, main.to, { fee, button: e.currentTarget }) }));
+  kids.push(el("div", { class: "sum" }, el("span", { text: "Итого" }), total));
+
+  const facts = el("dl", { class: "facts" });
+  const fact = (k, v) => { if (v) facts.append(el("dt", { text: k }), el("dd", { text: v })); };
+  fact("Адрес", o.address ? o.address + (o.zone ? `, ${o.zone}` : "") : null);
+  fact("Филиал", o.branch);
+  fact("Время", o.time_text);
+  fact("Гостей", o.people ? String(o.people) : null);
+  fact("Оплата", o.payment + (o.paid ? ", оплачено" : ""));
+  fact("Уточнить состав", o.ask_kitchen.length ? o.ask_kitchen.map((n) => `«${n}»`).join(", ") : null);
+  if (o.status === "completed") fact("Оценка", o.rating ? `${o.rating} из 5` + (o.comment ? ` · «${o.comment}»` : "") : "пока нет");
+  kids.push(facts);
+  if (o.waiting_payment) kids.push(el("p", { class: "wait-pay", text: "Ждём оплату гостя по ссылке (имитация). Оплату отмечает только страница оплаты." }));
+  body.replaceChildren(...kids);
+  body.scrollTop = 0;
+
+  drawAct(o, main, fee);
+  drawTalk(o);
+}
+
+function drawAct(o, main, fee) {
+  const act = $("act");
+  const kids = [];
+  const canReject = o.next.some((n) => n.to === "rejected");
+  if (o.cancel_requested) {
+    kids.push(el("button", { type: "button", class: "pill dark go", text: "Отменить заказ",
+      onclick: (e) => step(o, "rejected", { reason: "Отменён по просьбе гостя", button: e.currentTarget }) }));
+    kids.push(el("button", { type: "button", class: "pill line", text: "Оставить в силе",
+      onclick: (e) => keep(o, e.currentTarget) }));
+  } else if (main) {
+    const label = main.to === "completed" && o.method === "Доставка" ? "Заказ доставлен" : GO[main.to] || main.label;
+    kids.push(el("button", { type: "button", class: "pill dark go", text: label,
+      onclick: (e) => step(o, main.to, { fee, button: e.currentTarget }) }));
   }
-  if (canReject) {
-    const toggle = el("button", { type: "button", class: "quiet", text: "Отклонить", "aria-expanded": "false" });
-    const reasonId = `reason-${o.id}`;
-    const reason = el("input", { id: reasonId, type: "text", maxlength: "200", autocomplete: "off" });
-    const confirm = el("div", { class: "reject-box", hidden: true },
-      el("label", { for: reasonId, text: "Причина отказа (её увидит гость)" }), reason,
-      el("div", { class: "quick" }, QUICK_REASONS.map((r) => el("button", { type: "button", text: r,
+  if (o.receipt) kids.push(el("a", { class: "pill line", href: o.receipt, target: "_blank", rel: "noopener", text: "Посмотреть чек" }));
+  if (canReject && !o.cancel_requested) {
+    const toggle = el("button", { type: "button", class: "pill calm", text: "Отклонить", "aria-expanded": "false", "aria-controls": "reject" });
+    const reason = el("input", { id: "reason", type: "text", maxlength: "200", autocomplete: "off" });
+    const box = el("div", { class: "reject", id: "reject", hidden: true },
+      el("label", { for: "reason", text: "Причина отказа (её увидит гость)" }), reason,
+      el("div", { class: "chips" }, QUICK_REASONS.map((r) => el("button", { type: "button", text: r,
         onclick: () => { reason.value = r; reason.focus(); } }))),
-      el("div", { class: "reject-actions" },
-        el("button", { type: "button", class: "danger-btn", text: "Да, отклонить",
-          onclick: (e) => act(o, "rejected", { reason, button: e.currentTarget }) }),
-        el("button", { type: "button", class: "quiet", text: "Отмена", onclick: () => closeReject() })));
-    const closeReject = () => {
-      confirm.hidden = true;
-      toggle.setAttribute("aria-expanded", "false");
-      setBusy(o.id, false);
-      toggle.focus();
-    };
+      el("div", { class: "row-btns" },
+        el("button", { type: "button", class: "pill danger", text: "Да, отклонить",
+          onclick: (e) => step(o, "rejected", { reason: reason.value, input: reason, button: e.currentTarget }) }),
+        el("button", { type: "button", class: "pill line", text: "Не отклонять", onclick: () => close() })));
+    const close = () => { box.hidden = true; toggle.setAttribute("aria-expanded", "false"); ui.hold = false; toggle.focus(); };
     toggle.addEventListener("click", () => {
-      const open = confirm.hidden;
-      confirm.hidden = !open;
+      const open = box.hidden;
+      box.hidden = !open;
       toggle.setAttribute("aria-expanded", String(open));
-      setBusy(o.id, open);
+      ui.hold = open;
       if (open) reason.focus();
     });
-    confirm.addEventListener("keydown", (e) => { if (e.key === "Escape") closeReject(); });
-    box.append(toggle, confirm);
+    box.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    kids.push(toggle, box);
   }
-  if (fee) {
-    fee.addEventListener("input", () => { fee.removeAttribute("aria-invalid"); setBusy(o.id, !!fee.value); });
-  }
-  return box.children.length ? box : null;
+  act.replaceChildren(...kids);
 }
 
-function setBusy(id, busy) { const c = ui.cards.get(id); if (c) c.busy = busy; }
-
-async function act(o, to, { fee = null, reason = null, button = null } = {}) {
+async function step(o, to, { fee = null, reason = null, input = null, button = null } = {}) {
   const body = { to, restaurant: ui.rest || null };
   if (fee) {
-    const value = parseInt(fee.value, 10);
+    const value = parseInt(fee.value.replace(/\D/g, ""), 10);
     if (!value || value < 1 || value > 20000) {
       fee.setAttribute("aria-invalid", "true");
       fee.focus();
@@ -425,45 +466,76 @@ async function act(o, to, { fee = null, reason = null, button = null } = {}) {
     }
     body.fee = value;
   }
-  if (reason) {
-    if (!reason.value.trim()) { reason.setAttribute("aria-invalid", "true"); reason.focus(); toast("Напишите причину отказа.", true); return; }
-    body.reason = reason.value.trim();
+  if (to === "rejected") {
+    if (!reason || !reason.trim()) {
+      if (input) { input.setAttribute("aria-invalid", "true"); input.focus(); }
+      toast("Напишите причину отказа.", true);
+      return;
+    }
+    if (o.cancel_requested && !confirm(`Отменить заказ №${o.number} по просьбе гостя?`)) return;
+    body.reason = reason.trim();
   }
   if (button) button.disabled = true;
   const { status, data } = await api(`/api/panel/orders/${o.id}`, { method: "POST", body: JSON.stringify(body) });
   if (button) button.disabled = false;
   if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
-  if (status !== 200) { toast(data.error || "Не получилось. Обновите страницу.", true); setBusy(o.id, false); await loadOrders(); return; }
-  setBusy(o.id, false);
-  ui.cards.delete(o.id);
+  ui.hold = false;
+  ui.sheetSig = "";
+  if (status !== 200) { toast(data.error || "Не получилось. Обновите страницу.", true); await loadOrders(); return; }
   toast(`Заказ №${o.number}: ${data.order.label.toLowerCase()}. Гость получил уведомление.`);
+  ui.stage = stageOf(data.order);
+  ui.sel = data.order.id;
   await loadOrders();
 }
 
-function tick() {
-  document.querySelectorAll(".chip.wait[data-created]").forEach((chip) => {
-    chip.textContent = waitText(chip.dataset.created);
-    chip.classList.toggle("late", minutesSince(chip.dataset.created) >= 5);
-  });
+async function keep(o, button) {
+  button.disabled = true;
+  const { status, data } = await api(`/api/panel/orders/${o.id}/keep${restQuery()}`, { method: "POST" });
+  button.disabled = false;
+  if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
+  ui.sheetSig = "";
+  if (status !== 200) { toast(data.error || "Не получилось. Обновите страницу.", true); await loadOrders(); return; }
+  toast(`Заказ №${o.number} остаётся в силе. Гость получил ответ.`);
+  await loadOrders();
+}
+
+// --- разговор с гостем -------------------------------------------------------------------
+
+function drawTalk(o) {
+  $("talk").hidden = !o;
+  if (!o) return;
+  $("who").replaceChildren("Гость");
+  $("mode").textContent = "Чек и короткие сообщения уходят гостю через бота: в WhatsApp или в веб-чат.";
+  $("log").replaceChildren(el("p", { class: "none", text: "Переписка с гостем появится здесь." }));
+  const quick = [];
+  if (o.receipt) quick.push(el("button", { type: "button", text: "Отправить чек", onclick: (e) => sendReceipt(o, e.currentTarget) }));
+  $("quick").replaceChildren(...quick);
+}
+
+async function sendReceipt(o, button) {
+  button.disabled = true;
+  const { status, data } = await api(`/api/panel/orders/${o.id}/receipt${restQuery()}`, { method: "POST" });
+  button.disabled = false;
+  if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
+  if (status !== 200) { toast(data.error || "Чек не отправился.", true); return; }
+  toast(data.sent ? `Чек №${o.number} отправлен гостю.` : `Чек №${o.number} ждёт гостя: он увидит его в чате.`);
 }
 
 // --- аналитика ---------------------------------------------------------------------------
 
 async function loadStats() {
-  const q = ui.rest ? "?restaurant=" + encodeURIComponent(ui.rest) : "";
-  const { status, data } = await api("/api/panel/stats" + q);
+  const { status, data } = await api("/api/panel/stats" + restQuery());
   if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
   if (status !== 200) return;
   renderStats(data);
 }
 
 function kpi(label, value, sub) {
-  return el("div", { class: "kpi" }, el("div", { class: "k-label", text: label }),
-    el("div", { class: "k-value", text: value }), sub ? el("div", { class: "k-sub", text: sub }) : null);
+  return el("div", { class: "kpi" }, el("b", { text: value }), el("span", { text: label }), sub ? el("small", { text: sub }) : null);
 }
 
 function statTable(title, note, head, rows, empty) {
-  return el("section", { class: "stat" }, el("h3", { text: title }), note ? el("p", { class: "sub", text: note }) : null,
+  return el("section", { class: "stat" }, el("h2", { class: "serif", text: title }), note ? el("p", { class: "sub", text: note }) : null,
     rows.length
       ? el("table", {}, el("thead", {}, el("tr", {}, head.map((h, i) => el("th", { scope: "col", class: i ? "n" : null, text: h })))),
           el("tbody", {}, rows.map((r) => el("tr", {}, r.map((c, i) => el("td", { class: i ? "n" : null }, c))))))
@@ -471,7 +543,7 @@ function statTable(title, note, head, rows, empty) {
 }
 
 function renderStats(s) {
-  $("stats-scope").textContent = (ui.rest ? `Ресторан: ${ui.rest}` : "Все рестораны") + " · только настоящие заказы из бота";
+  $("stats-scope").textContent = (ui.rest || "Все рестораны") + " · только настоящие заказы из бота";
   const none = "—";
   $("kpis").replaceChildren(
     kpi("Заказов", String(s.orders), s.rejected ? `отклонено: ${s.rejected}` : "без отклонённых"),
@@ -492,7 +564,7 @@ function renderStats(s) {
         r.comment ? el("span", { class: "sub", text: `«${r.comment}»` }) : null), `${r.rating} из 5`]),
       "Оценок пока нет. Бот попросит оценку после выполненного заказа."),
     statTable("Позвали оператора", "По всем ресторанам", ["Причина", "Когда"],
-      s.handoffs.map((h) => [h.reason, when(h.at).replace("к ", "")]), "Никто не просил оператора."));
+      s.handoffs.map((h) => [h.reason, (isToday(h.at) ? "" : day(h.at) + ", ") + hhmm(h.at)]), "Никто не просил оператора."));
 }
 
 // --- запуск ------------------------------------------------------------------------------
@@ -503,22 +575,26 @@ document.addEventListener("DOMContentLoaded", () => {
   $("rest").addEventListener("change", (e) => {
     ui.rest = e.target.value;
     localStorage.setItem("panel.rest", ui.rest);
-    ui.cards.clear();
     ui.known = null;
+    ui.sel = null;
+    ui.sheetSig = ui.queueSig = "";
     route();
   });
   const sound = $("sound");
-  const paintSound = () => { sound.setAttribute("aria-pressed", String(ui.sound)); sound.textContent = ui.sound ? "Звук вкл." : "Звук выкл."; };
-  paintSound();
+  const paint = () => {
+    sound.setAttribute("aria-pressed", String(ui.sound));
+    sound.title = ui.sound ? "Звук новых заказов включён" : "Звук выключен";
+  };
+  paint();
   sound.addEventListener("click", () => {
     ui.sound = !ui.sound;
     localStorage.setItem("panel.sound", ui.sound ? "on" : "off");
-    paintSound();
+    paint();
     unlockAudio();
     if (ui.sound) beep();
   });
   document.addEventListener("pointerdown", unlockAudio, { once: true });
   window.addEventListener("hashchange", route);
-  setInterval(tick, 30000);
+  setInterval(() => { for (const [id, t] of ui.fresh) if (Date.now() - t > 60000) ui.fresh.delete(id); }, 30000);
   start();
 });

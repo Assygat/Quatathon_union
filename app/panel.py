@@ -25,7 +25,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from app import db, orders, storage
+from app import db, orders, receipts, storage
 from app.channels.web import _client_ip, _static
 from app.config import settings
 from app.delivery import CITY
@@ -229,6 +229,7 @@ def card(row: dict) -> dict | None:
         "next": [{"to": s, "label": orders.ACTIONS[s]} for s in orders.allowed(row)],
         "waiting_payment": row["status"] == orders.ACCEPTED and row["payment"] == "card",
         "cancel_requested": bool(row.get("cancel_req")) and row["status"] in (orders.ACCEPTED, orders.PAID),
+        "receipt": receipts.path(token) if (token := storage.receipt_token(row["order_id"])) else None,
     }
 
 
@@ -270,6 +271,20 @@ def keep_order(order_id: int, request: Request, restaurant: str | None = None, x
         return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
     log.info("Панель: заказ №%04d оставлен в силе", order_id)
     return _json({"order": card(row)})
+
+
+@router.post("/api/panel/orders/{order_id}/receipt")
+def send_receipt(order_id: int, request: Request, restaurant: str | None = None,
+                 x_panel: str | None = Header(default=None)):
+    """«Отправить чек»: картинка уходит гостю в его канал (WhatsApp сразу, веб-чат при следующем опросе)."""
+    _auth(request)
+    _csrf(x_panel)
+    try:
+        sent = orders.send_receipt(order_id, restaurant=_restaurant(restaurant))
+    except orders.OrderError as e:
+        return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
+    log.info("Панель: чек заказа №%04d отправлен гостю (%s)", order_id, "сразу" if sent else "ждёт гостя")
+    return _json({"sent": sent})
 
 
 # --- аналитика ---------------------------------------------------------------

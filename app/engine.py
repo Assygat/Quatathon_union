@@ -1992,8 +1992,11 @@ def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: lis
             notices = orders.take_pending(msg.user_id)
             if notices:
                 text = _blocks(*(n.text for n in notices), text)
+        else:
+            notices = []
         token = storage.receipt_token(order_id) if order_id else None
-        reply = Reply(text, order_id, receipts.path(token) if token else None, tuple(options), number_ok,
+        image = receipts.path(token) if token else next((n.image for n in notices if n.image), None)
+        reply = Reply(text, order_id, image, tuple(options), number_ok,
                       card.split(text, cards), tuple(links))
     except _Rejected:
         reply = Reply(t(state.lang, "guard_fallback"))

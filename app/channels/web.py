@@ -277,7 +277,8 @@ def updates(request: Request):
         return _no_store(JSONResponse({"notices": []}))
     notices = orders.take_pending(user_id(sid))
     return _no_store(JSONResponse({"notices": [
-        {"text": n.text, "options": [{"label": label, "text": text} for label, text in n.options]} for n in notices]}))
+        {"text": n.text, "receipt": n.image,
+         "options": [{"label": label, "text": text} for label, text in n.options]} for n in notices]}))
 
 
 @router.post("/chat/api/reset")
