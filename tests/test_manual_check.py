@@ -166,8 +166,8 @@ def test_plov_from_afsona_and_cake_from_nan_answers_in_russian_about_both():
     g = Guest()
     r = g("плов из Afsona и торт из NAN")
     assert not has_kz_letters(r) and "Жиынтық" not in r
-    assert "В меню NAN Cakes&Bakes такого нет: «торт»" in r            # про торт не молчим
-    assert "Вместо этого в NAN Cakes&Bakes есть:" in r and "Traveler's Coffee" in r
+    assert "Торта в NAN Cakes&Bakes нет." in r                         # про торт не молчим, коротко
+    assert re.search(r"^Есть [^\n]+ (?:по|от) [\d ]+ ₸\.$", r, re.M)
     assert "Плов чайханский, AFSONA" in r
     assert g.state.lang == "ru"
 
@@ -202,9 +202,9 @@ def test_fish_allergy_and_tom_yum_is_warned_and_fish_versions_not_offered():
     assert "«Том-ям чикен», «Том-ям» указано: рыба" in r
     assert "указаны морепродукты" in r
     options = [label for label, _ in g.last.options]
-    assert options and not any(label.startswith(("Том-ям чикен", "Том-ям,")) for label in options)
-    g("1")
-    r = g("один")
+    assert not any(label.startswith(("Том-ям чикен", "Том-ям,")) for label in options)
+    r = g("один")                       # «том ям» — точное название блюда без рыбы в описании: взяли сразу
+    assert g.cart() == {"Том ям": 1}
     dish = menu.get(g.state.cart[0][0])
     assert "рыба" not in dish.mentions
     assert "! Аллергия (рыба): полного состава нет" in r
@@ -224,13 +224,11 @@ def test_allergy_after_choice_removes_dish_and_says_why():
 def test_tea_in_afsona_is_missing_and_replaced_from_afsona_drinks():
     g = Guest()
     r = g("хочу плов и чай в AFSONA")
-    assert "В меню AFSONA такого нет: «чай»" in r
-    block = r.split("Вместо этого в AFSONA есть:")[1]
-    offered = re.findall(r"^- (.+), AFSONA - [\d ]+ ₸$", block, re.M)
-    drinks = {d.name for d in menu.all_dishes() if d.restaurant == "AFSONA" and d.course == "напиток"}
-    assert offered and set(offered) <= drinks
-    assert "Айс-ти персик-манго" in offered
-    assert "Traveler's Coffee" in r
+    # CLAUDE.md §9, проверка 28.12: две короткие строки вместо списка
+    assert "Чая в AFSONA нет.\nЕсть компот и айс-ти по 1 090 ₸." in r
+    prices = {d.price for d in menu.all_dishes() if d.restaurant == "AFSONA" and d.course == "напиток"
+              and re.match(r"(компот|айс-ти)", d.name.lower())}
+    assert min(prices) == 1090                                        # цена из базы, не из головы
     r = g("1")                                                           # плов чайханский
     assert "Сколько порций?" in r
     g("2")
@@ -281,3 +279,56 @@ def test_every_proposal_explains_restaurant(text, reason):
     assert "Под «" not in r, r
     why, receipt = r.split("\n\n")[:2]
     assert reason in why and receipt.startswith("*Ваш набор*")      # одна фраза до чека
+
+
+# --- Проверка 28.12 (CLAUDE.md §9): ближайшее время, точное название, короткая замена -----
+
+AT_1850 = datetime(2026, 12, 28, 18, 50, tzinfo=hours.TZ)
+
+
+def test_pickup_at_1900_asked_at_1850_names_1950():
+    g = Guest(at=AT_1850)
+    r = g("донер из курицы 2 шт, самовывоз к 19:00")
+    assert "сегодня в 19:50" in r                                     # не просто отказ, а реальное время
+    assert r.count("60 минут") == 1                                   # одна причина, без повтора
+    assert g.cart() == {"Донер из курицы": 2}
+
+
+def test_deliver_in_10_minutes_names_nearest_time():
+    g = Guest(at=AT_1850)
+    r = g("привезите через 10 минут")
+    assert "Ближайшее реальное время: сегодня в 19:50" in r
+    assert g.state.time and datetime.fromisoformat(g.state.time).strftime("%H:%M") == "19:50"
+
+
+def test_deliver_in_10_minutes_during_details_names_nearest_time():
+    g = Guest(at=AT_1850)
+    g("донер из курицы 2 шт")
+    g("доставка")
+    r = g("привезите через 10 минут")
+    assert "сегодня в 19:50" in r
+
+
+def test_exact_dish_name_is_taken_without_choice():
+    g = Guest()
+    r = g("донер из курицы")
+    assert "Какое выбрать?" not in r and "Сэндвич-донер" not in r
+    assert g.state.want[0].get("id") == next(d.id for d in menu.all_dishes() if d.name == "Донер из курицы")
+
+
+def test_one_word_is_a_kind_not_a_name():
+    r = Guest()("хочу плов")                                          # «Плов» есть, но и других пловов много
+    assert "Какое выбрать?" in r
+
+
+def test_tea_note_is_two_short_lines():
+    r = Guest()("хочу плов и чай в AFSONA")
+    lines = r.split("\n")
+    i = lines.index("Чая в AFSONA нет.")
+    assert lines[i + 1] == "Есть компот и айс-ти по 1 090 ₸."
+    assert "Traveler's Coffee" not in r and "Вместо этого" not in r
+
+
+def test_kazakh_side_missing_is_short_too():
+    r = Guest()("AFSONA палау және шай керек")
+    assert "AFSONA мейрамханасында" in r and "жоқ" in r

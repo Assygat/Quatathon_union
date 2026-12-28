@@ -23,6 +23,7 @@ import logging
 import re
 import zlib
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -397,6 +398,16 @@ def _missing_item(state: DialogState, item: dict, scope: str | None, found: want
     nowhere = not wants.matches(item, with_words=False)      # «гнездо глухаря»: нет ни в одном ресторане
     out = [t(lang, "dish_missing", restaurant=scope, what=what) if scope and not nowhere
            else t(lang, "dish_missing_anywhere", what=what)]
+    if found.instead and wants.is_side(item):
+        # «плов и чай»: две строки — «Чая в AFSONA нет. Есть компот и айс-ти по 1 090 ₸.»
+        similar = wants.SIMILAR.get(item.get("key") or "")
+        alike = [d for d in found.instead if similar and re.search(similar, norm(d.name))] or found.instead
+        kinds = list(dict.fromkeys(wants.kind_word(d.name) for d in alike))[:3]
+        prices = sorted({d.price for d in alike})
+        price = t(lang, "by_price" if len(prices) == 1 else "from_price", price=money(prices[0]))
+        name = wants.GENITIVE.get(item.get("key") or "", f"«{what}»") if lang == "ru" else f"«{what}»"
+        return [t(lang, "side_missing", what=name[0].upper() + name[1:], restaurant=scope),
+                t(lang, "side_instead", names=" и ".join(kinds), price=price)]
     if found.instead:
         out += [t(lang, "dish_instead", restaurant=scope), _dish_lines(found.instead), t(lang, "dish_pick_next")]
         where = list(dict.fromkeys(d.restaurant for d in found.elsewhere))[:3]
@@ -465,6 +476,10 @@ def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | N
         # детское блюдо первым вариантом, только если гость говорил о детях
         found.allowed.sort(key=lambda d: d.course == "детское" and not state.kids)
         key = item.get("key") or ""
+        said = norm(item.get("said") or "")
+        said_exact = [d for d in found.allowed if norm(d.name) == said] if len(said.split()) > 1 else []
+        if len(said_exact) == 1:   # одно слово («плов») — это вид блюда, а не название: там выбор
+            found.allowed = said_exact       # «донер из курицы» — точное название блюда: берём сразу
         exact = [d for d in found.allowed if norm(d.name) == key]
         # «Лагман сомян» — это лагман, а не другой сомян; «Плов чайханский», «Суп том ям» — тоже варианты
         kinds = [d for d in found.allowed if d not in exact and not wants.other_dish(d, key)]
@@ -851,6 +866,11 @@ def _want_notes(state: DialogState, best: planner.Plan) -> list[str]:
 
 # --- получение: адрес, зона, время, оплата ---------------------------------
 
+# Одна причина про время на ответ: точная проверка (часы ресторана) важнее общей «быстрее 60 минут»
+_SOON_NOTE: ContextVar[str] = ContextVar("soon_note", default="")
+_TIME_PROBLEM: ContextVar[bool] = ContextVar("time_problem", default=False)
+
+
 def _check_time(state: DialogState, at: datetime) -> str | None:
     """Проверяет state.time. Если время нереальное, сбрасывает его,
     запоминает ближайшее реальное и возвращает объяснение."""
@@ -867,6 +887,7 @@ def _check_time(state: DialogState, at: datetime) -> str | None:
     slot = _when(chk.slot.time, at, state.lang) if chk.slot else "—"
     req = requested.astimezone(hours.TZ).strftime("%H:%M")
     key = {"too_soon": "time_too_soon", "no_delivery": "time_no_delivery"}.get(chk.reason, "time_closed")
+    _TIME_PROBLEM.set(True)
     return t(state.lang, key, requested=req, restaurant=r, slot=slot)
 
 
@@ -1151,7 +1172,14 @@ def _rebuild(state: DialogState, kind: str, text: str, at: datetime, user_id: st
 def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     """Ответ гостю. Вопрос «Врач назвал номер стола?» идёт в конце любого ответа, пока гость не ответил:
     длинное сообщение разбираем целиком, одна тема не отменяет остальные."""
-    reply = _respond(state, msg, at)
+    soon, problem = _SOON_NOTE.set(""), _TIME_PROBLEM.set(False)
+    try:
+        reply = _respond(state, msg, at)
+        if _SOON_NOTE.get() and _TIME_PROBLEM.get():
+            reply = re.sub(r"\n*" + re.escape(_SOON_NOTE.get()), "", reply, count=1).strip()
+    finally:
+        _SOON_NOTE.reset(soon)
+        _TIME_PROBLEM.reset(problem)
     if state.diet_question:
         question = t(state.lang, "ask_table", who=_who_q(state))
         if question not in reply:
@@ -1283,7 +1311,12 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if p.time and not state.cart:
         dt = _resolve_time(p.time, at)
         if dt is not None and dt < at + timedelta(minutes=db.delivery_rules()["min_minutes"]):
-            notes.append(t(lang, "min60"))
+            # «привезите через 10 минут»: не просто отказ, а ближайшее реальное время (кейс, §9)
+            soonest = at + timedelta(minutes=db.delivery_rules()["min_minutes"])
+            soonest += timedelta(minutes=-soonest.minute % 5, seconds=-soonest.second, microseconds=-soonest.microsecond)
+            state.time = soonest.isoformat()
+            notes.append(t(lang, "min60_at", time=_when(soonest, at, lang)))
+            _SOON_NOTE.set(notes[-1])
         elif dt is not None:
             state.time = dt.isoformat()
 
