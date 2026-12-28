@@ -584,7 +584,7 @@ def groups(code: str) -> list[dict]:
             allergy = [{"name": d.name, "allergens": list(dict.fromkeys(a for a, _, _ in menu.allergen_hits(d, allergens)))}
                        for d, _ in lines if menu.allergen_hits(d, allergens)]
             out.append({"name": m["name"], "lines": lines, "sum": sum(d.price * q for d, q in lines),
-                        "note": operator_note(r), "allergy": allergy})
+                        "note": operator_note(r), "allergy": allergy, "owner": bool(m["owner"])})
     return out
 
 

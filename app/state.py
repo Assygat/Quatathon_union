@@ -68,6 +68,7 @@ class DialogState:
     addr_offer: dict | None = None      # спросили «На прошлый адрес: …?»: {"address", "zone", "extra"}
     address_extra: str | None = None    # для курьера: квартира, подъезд, этаж, домофон; "" — гость пропустил
     extra_pending: bool = False         # спросили «Квартира, подъезд, этаж, домофон?», ждём ответа
+    from_repeat: bool = False           # набор собран из прошлого заказа («повтори прошлый заказ»)
 
     def to_dict(self) -> dict:
         return asdict(self)

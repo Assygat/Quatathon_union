@@ -754,6 +754,8 @@ def _ask_qty(state: DialogState) -> str | None:
 def _reason(state: DialogState, wanted: list[dict], alt, restaurant: str) -> str:
     """Одна фраза: почему этот ресторан."""
     lang, r = state.lang, restaurant
+    if wanted and state.from_repeat:
+        return t(lang, "why_repeat")
     if wanted and state.from_menu:
         return t(lang, "why_menu", restaurant=r)
     if wanted:
@@ -819,7 +821,7 @@ def _candidates(state: DialogState) -> list[str]:
     return found
 
 
-def _ask(state: DialogState, p: Parsed, at: datetime, notes: list[str]) -> str | None:
+def _ask(state: DialogState, p: Parsed, at: datetime, notes: list[str], user_id: str = "") -> str | None:
     """1-2 уточнения перед набором. None, если можно собирать набор."""
     lang = state.lang
     known = any(v is not None for v in (state.people, state.budget, state.budget_pp, state.cuisine,
@@ -830,6 +832,8 @@ def _ask(state: DialogState, p: Parsed, at: datetime, notes: list[str]) -> str |
             # на приветствие без деталей две кнопки: бот подбирает сам или гость выбирает в меню
             state.once_options = [[t(lang, "btn_pick_for_me"), t(lang, "btn_pick_for_me").lower()],
                                   [t(lang, "btn_open_menu"), t(lang, "btn_open_menu").lower()]]
+            if user_id and _last_order(user_id):     # гость уже заказывал: третья кнопка
+                state.once_options.append([t(lang, "btn_repeat"), t(lang, "btn_repeat").lower()])
             return _join(*notes, t(lang, "start"))
         if "thanks" in p.intents:
             return t(lang, "thanks")
@@ -1278,7 +1282,7 @@ def _finalize(state: DialogState, at: datetime, user_id: str) -> str:
         "diet_ask": diets.info()["diets"].get(str(_restrictions(state)["diet_table"]), {}).get("ask_kitchen", []),
     }
     if state.table_groups:     # один заказ, один чек, блюда по людям с суммой каждого
-        payload["table"] = [{"name": g["name"], "note": g.get("note", ""),
+        payload["table"] = [{"name": g["name"], "note": g.get("note", ""), "owner": bool(g.get("owner")),
                              "items": [{"id": i, "name": menu.get(i).name, "qty": q, "price": menu.get(i).price}
                                        for i, q in g["items"] if menu.get(i)],
                              "sum": sum(menu.get(i).price * q for i, q in g["items"] if menu.get(i))}
@@ -1322,6 +1326,57 @@ def _last_address(user_id: str) -> dict | None:
         if o.get("method") == DELIVERY and o.get("address"):
             return {"address": o["address"], "zone": o.get("zone"), "extra": o.get("address_extra")}
     return None
+
+
+def _last_order(user_id: str) -> dict | None:
+    """Последний неотменённый заказ этого гостя с блюдами. Из общего стола — только блюда самого гостя
+    (организатора); если он себе ничего не брал, берём заказ раньше."""
+    for o in _history(user_id):
+        if o.get("table"):
+            mine = [it for g in o["table"] if g.get("owner") for it in g["items"]]
+            if not mine:
+                continue
+            o = {**o, "items": [{**it, "restaurant": o.get("restaurant")} for it in mine]}
+        if o.get("items"):
+            return o
+    return None
+
+
+def _similar_to(name: str, restaurant: str) -> Dish | None:
+    """Блюда из прошлого заказа больше нет: похожее в том же ресторане — по первому слову названия."""
+    word = wants._first_word(name)
+    found = [d for d in menu.all_dishes() if d.restaurant == restaurant and wants._first_word(d.name) == word]
+    return min(found, key=lambda d: (d.price, d.id)) if found else None
+
+
+def _load_repeat(state: DialogState, prev: dict) -> list[str]:
+    """«Повтори прошлый заказ»: блюда и количество из базы заказов, цены сегодняшние из меню.
+    Аллергию проверяем заново: старое согласие на блюдо с аллергеном не переносим."""
+    lang, notes = state.lang, []
+    state.from_repeat = True
+    state.people = prev.get("people") or None
+    for a in prev.get("allergens") or []:
+        if a not in state.allergens:
+            state.allergens.append(a)
+    merged: dict[str, int] = {}
+    old_price: dict[str, int] = {}
+    for it in prev["items"]:
+        d = menu.get(it.get("id") or "")
+        if d is None:
+            similar = _similar_to(it.get("name") or "", it.get("restaurant") or prev.get("restaurant") or "")
+            notes.append(t(lang, "repeat_gone", what=it.get("name") or ""))
+            if similar:
+                notes.append(t(lang, "repeat_similar", name=similar.name, price=money(similar.price)))
+            continue
+        merged[d.id] = merged.get(d.id, 0) + int(it.get("qty") or 1)
+        if it.get("price") and int(it["price"]) != d.price:
+            old_price[d.id] = int(it["price"])
+    for i, q in merged.items():
+        d = menu.get(i)
+        state.want.append({"key": None, "also": [], "said": d.name, "words": [], "qty": q, "rest": d.restaurant, "id": d.id})
+        if i in old_price:
+            notes.append(t(lang, "repeat_price", name=d.name, old=money(old_price[i]), new=money(d.price)))
+    return notes
 
 
 def _address_text(address: str, extra: str | None) -> str:
@@ -1728,6 +1783,16 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     if shared is not None:
         return shared
 
+    repeat_notes: list[str] = []
+    if "repeat_order" in p.intents and not state.table_groups and not state.table_code:
+        prev = _last_order(msg.user_id)
+        if prev is None:
+            return t(lang, "repeat_none")
+        _fresh_order(state)
+        state.lang = lang
+        repeat_notes = _load_repeat(state, prev)
+        p = Parsed(text=text, lang=lang, intents=set())
+
     if state.status == "done":
         if p.has_order_info:
             _reset(state)
@@ -1767,7 +1832,7 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
             and not (p.people or p.budget or p.items or p.cuisine or p.restaurant):
         return _rebuild(state, kind, text, at, msg.user_id)
 
-    notes = []
+    notes = repeat_notes
     diet_changed = _diet_step(state, p, text)
     if state.diet_question and not (p.has_order_info or state.cart or state.want):
         return ""                       # «у меня гастрит»: один вопрос про номер стола (его добавит respond)
@@ -1872,7 +1937,7 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
             if ask:
                 return _join(*notes, ask)
             if (state.budget is not None or state.budget_pp) and not had_cart:
-                question = _ask(state, p, at, notes)
+                question = _ask(state, p, at, notes, msg.user_id)
                 if question:
                     return question
             return _propose(state, at, msg.user_id, notes, updated=had_cart, text=text)
@@ -1881,7 +1946,7 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
                 state.asked.append("people")   # ответ «1» на этот вопрос — число людей
             return _join(*notes, t(lang, "dish_next"))
 
-    question = None if had_cart else _ask(state, p, at, notes)
+    question = None if had_cart else _ask(state, p, at, notes, msg.user_id)
     if question:
         return question
     return _propose(state, at, msg.user_id, notes, updated=had_cart, text=text)
@@ -2067,7 +2132,7 @@ def _import_table(state: DialogState, code: str) -> str:
     state.restaurant, state.budget = info["restaurant"], info["budget"]
     state.people = len(groups)
     state.table_groups = [{"name": g["name"], "items": [[d.id, q] for d, q in g["lines"]], "note": g["note"],
-                           "allergy": g.get("allergy", [])} for g in groups]
+                           "allergy": g.get("allergy", []), "owner": g.get("owner", False)} for g in groups]
     state.upsell_declined = True           # общий стол собрали сами гости: допродажу не навязываем
     state.over_budget = state.budget is not None and _total(state.cart) > state.budget
     state.status = "proposed"
