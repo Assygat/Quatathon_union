@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app import menu
+from app import diets, menu
 from app.menu import Dish
 from app.text import norm
 
@@ -25,6 +25,7 @@ DISHES: list[tuple[str, str, str]] = [
     ("сомян", r"\b[сц]омь?ян\w*", r"сомян"),
     ("цезарь", r"\bцезар\w*", r"цезар"),
     ("чобан", r"\bчобан\w*", r"чобан"),
+    ("гнездо глухаря", r"\bгнезд\w*\s+глухар\w*", r"гнезд\w* глухар"),
     ("айс-ти", r"\bайс[- ]?ти\b", r"айс[- ]?ти"),
     ("пицца", r"\bпицц\w*", r"пицц"),
     ("бургер", r"\w*бургер\w*", r"бургер"),
@@ -86,7 +87,10 @@ SIMILAR = {"чай": r"айс[- ]?ти|\bчай\b|компот", "кофе": r"�
 
 # Блюда нет ни в одном ресторане: что похоже по смыслу («шаурма» → донер, «суши» → роллы)
 ALIKE = {"шаурма": r"донер|дурум", "суши": r"ролл", "хот-дог": r"франкфурт|сосиск|корн[- ]?дог",
-         "кебаб": r"донер|адана|кебаб", "блины": r"сырник|панкейк|блин"}
+         "кебаб": r"донер|адана|кебаб", "блины": r"сырник|панкейк|блин",
+         "гнездо глухаря": r"салат чобан"}   # салата с картофелем пай нет: ближе всего свежий овощной
+# «салат огурчики, помидоры»: овощи ищем в описании салата
+VEG = (("огур", r"огур\w*"), ("помид", r"помидор\w*|томат\w*"))
 
 NUM_WORDS = {"один": 1, "одна": 1, "одну": 1, "одно": 1, "два": 2, "две": 2, "три": 3, "четыре": 4,
              "пять": 5, "шесть": 6, "семь": 7, "восемь": 8, "девять": 9, "десять": 10, "пару": 2, "пара": 2,
@@ -169,7 +173,11 @@ def parse_items(t: str, restaurants: list[tuple[str, str]]) -> tuple[list[dict],
                     words.append(_stem(m.group(1)))
                     after = after[m.end():]
             nxt = re.match(r"\s*([а-я]+)", after)
-            if nxt and (q := _qualifier(nxt.group(1), keys)):
+            veg = next((stem for stem, rx in VEG if nxt and re.fullmatch(rx, nxt.group(1))), None)
+            if veg and "салат" in keys:
+                words.append(veg)
+                after = after[nxt.end():]
+            elif nxt and (q := _qualifier(nxt.group(1), keys)):
                 words.append(q)
                 after = after[nxt.end():]
             prev = re.search(r"([а-я]+)\s*$", seg[:s])
@@ -217,15 +225,28 @@ def matches(item: dict, with_words: bool = True) -> list[Dish]:
     return in_name or [d for d in base if all(w in norm(f"{d.name} {d.description}") for w in words)]
 
 
+def other_dish(d: Dish, key: str) -> bool:
+    """В названии есть другое конкретное блюдо («Лагман сомян» для ключа «сомян»): это не вариант ключа."""
+    return any(k != key and not p.startswith(("course:", "category:")) and re.search(p, norm(d.name))
+               for k, _, p in DISHES)
+
+
+def is_generic(item: dict) -> bool:
+    """«салатик», «суп», «салат с огурцами»: тип блюда, а не блюдо. Ресторан выбирают конкретные блюда."""
+    pattern = next((p for k, _, p in DISHES if k == item.get("key")), "")
+    return pattern.startswith(("course:", "category:"))
+
+
 def is_side(item: dict) -> bool:
     """Напиток, десерт, гарнир: к основному блюду, ресторан выбирает основное."""
     found = matches(item, with_words=False)
     return bool(found) and sum(d.course in SIDE_COURSES for d in found) * 2 > len(found)
 
 
-def why_not(d: Dish, no_spicy=False, allergens=(), avoid=(), vegetarian=False) -> list[str]:
+def why_not(d: Dish, no_spicy=False, allergens=(), avoid=(), vegetarian=False, diet=(), diet_strict=False) -> list[str]:
     """Почему блюдо не подходит под ограничения гостя (пусто — подходит)."""
     why = list(menu.blocked_by(d, allergens, avoid))
+    why += [w for w in diets.blocked(d.id, diet, diet_strict) if w not in why]
     if no_spicy and d.spicy:
         why.append("острое")
     if vegetarian and not menu.is_vegetarian_candidate(d):
@@ -267,8 +288,9 @@ def find(item: dict, scope: str | None, filters: dict) -> Found:
             pool = [d for d in matches(item, with_words=False) if not why_not(d, **filters)]  # «пицца с ананасами»
         alike = ALIKE.get(item.get("key") or "")
         if not every and alike:
-            pool = [d for d in menu.all_dishes() if re.search(alike, norm(d.name)) and d.course not in SIDE_COURSES
-                    and (scope is None or d.restaurant == scope) and not why_not(d, **filters)]
+            similar = [d for d in menu.all_dishes() if re.search(alike, norm(d.name)) and not why_not(d, **filters)
+                       and (d.course not in SIDE_COURSES or item.get("key") == "гнездо глухаря")]
+            pool = [d for d in similar if scope is None or d.restaurant == scope] or similar
         out.elsewhere = sorted(pool, key=rank)
         if scope and is_side(item):
             out.instead = replacements(item, scope, filters)

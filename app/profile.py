@@ -12,10 +12,12 @@
 
 from __future__ import annotations
 
+from app import diets
 from app.templates import t
 
 EMPTY = {"allergens": [], "avoid": [], "vegetarian": False, "no_spicy": False, "diet_table": None}
-SPICY_TABLES = (1, 4, 5)   # медицинские столы, при которых острое не предлагаем
+# медицинские столы, при которых острое не предлагаем (по справочнику diets.json)
+SPICY_TABLES = tuple(n for n in range(1, 11) if "острое" in diets.excluded(n))
 
 
 def clean(data: dict | None) -> dict:

@@ -254,13 +254,13 @@ def test_nut_allergy_excludes_mentions_and_hidden():
 def test_table_5_removes_spicy_without_diagnosis():
     chat = Chat()
     r = chat("стол №5")
-    assert "не врач" in r and "можно" not in r.lower().replace("можно ли", "")
+    assert "Стол №5: уберу острое, жареное" in r and "можно" not in r.lower().replace("можно ли", "")
     assert chat.state.spicy_ok is False
 
 
 def test_illness_asks_what_doctor_forbade():
     r = Chat()("у меня гастрит")
-    assert r == t("ru", "diet")
+    assert r == t("ru", "ask_table", who="")      # номер стола бот не выбирает, спрашивает
 
 
 def test_calories():

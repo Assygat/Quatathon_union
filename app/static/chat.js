@@ -55,6 +55,7 @@
       li.appendChild(el("span", "card-name", it.name));
       li.appendChild(el("span", "card-qty", "×" + it.qty));
       li.appendChild(el("span", "card-sum", money(it.sum)));
+      if (it.who) li.appendChild(el("span", "card-who", it.who));   // «для вас»: у гостей разные ограничения
       list.appendChild(li);
     });
     box.appendChild(list);

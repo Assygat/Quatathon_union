@@ -45,6 +45,10 @@ class DialogState:
     ai_tokens: int = 0                  # токены ИИ на этот заказ: для расчёта стоимости в PDF
     options: list[str] = field(default_factory=list)     # тексты кнопок последнего ответа: «2» = вторая кнопка
     diet_table: int | None = None       # медицинский стол, который назвал гость
+    diet_unknown: bool = False          # «гастрит», а номер стола гость не знает: только мягкие блюда
+    diet_question: bool = False         # спросили «Врач назвал номер стола?», ждём ответа
+    who: dict = field(default_factory=dict)   # чьё ограничение: {"allergens": "self", "diet": "other"}
+    last_reply: str = ""                # прошлый ответ: одинаковый ответ два раза подряд не отправляем
     profile: dict = field(default_factory=dict)          # сохранённый профиль (с согласия), загружен к заказу
     profile_loaded: bool = False
     profile_offer: dict | None = None   # спросили «запомнить?», ждём ответа

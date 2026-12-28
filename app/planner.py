@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 import re
 
-from app import menu
+from app import diets, menu
 from app.menu import Dish
 
 MAIN_SHARE = 0.8
@@ -61,6 +61,8 @@ def _mains(restaurant: str, filters: dict, kids: bool) -> list[Dish]:
         cats = set().union(*(c.get(restaurant) or set() for c in menu.CUISINES.values()))
     if cats and "Супы" in cats:   # сорпа, кеспе, рамен: в этих кухнях суп — полноценная еда
         courses = courses | {"суп"}
+    if filters.get("diet"):          # при столе каша, омлет и суп — тоже еда: основного подходящего мало
+        courses = courses | {"суп", "завтрак"}
     found = menu.search(restaurant=restaurant, courses=courses, real_main=True, **filters)
     good = [d for d in found if not d.ask_operator]
     return good or found
@@ -73,14 +75,17 @@ def is_menu_id(word: str) -> bool:
 
 def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = None, no_spicy: bool = False,
          allergens=(), avoid=(), vegetarian: bool = False, kids: bool = False, must=(),
-         spicy_first: bool = False) -> Plan | None:
+         spicy_first: bool = False, diet=(), diet_strict: bool = False) -> Plan | None:
     """Набор для people человек не дороже budget. None, если в ресторане
     нет ни одного подходящего основного блюда. must: блюда, которые гость назвал сам,
     в виде (id, количество или None[, можно меньше]): их кладём первыми.
-    spicy_first: гость прямо просил острое — острые блюда берём раньше остальных."""
+    spicy_first: гость прямо просил острое — острые блюда берём раньше остальных.
+    diet: медицинские столы (diets.py): avoid не берём, likely раньше ask. Блюда, названные гостем,
+    стол не убирает: о них движок предупреждает отдельно."""
     if people < 1 or budget < 0:
         raise ValueError("Нужно хотя бы 1 человек и неотрицательный бюджет")
-    filters = dict(cuisine=cuisine, no_spicy=no_spicy, allergens=allergens, avoid=avoid, vegetarian=vegetarian)
+    filters = dict(cuisine=cuisine, no_spicy=no_spicy, allergens=allergens, avoid=avoid, vegetarian=vegetarian,
+                   diet=tuple(diet), diet_strict=diet_strict)
     mains = _mains(restaurant, filters, kids)
     if spicy_first:
         mains.sort(key=lambda d: not d.spicy)
@@ -102,7 +107,7 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
         d = menu.get(dish_id)
         if d is None or d.restaurant != restaurant or d.id in used:
             continue
-        if d not in menu.search(restaurant=restaurant, **{**filters, "cuisine": None}):
+        if d not in menu.search(restaurant=restaurant, **{**filters, "cuisine": None, "diet": ()}):
             continue
         n = qty or 1
         counts = d.course in menu.MAIN | menu.GROUP or d.course == "суп"
@@ -141,7 +146,10 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
         fresh = [d for d in mains if d.id not in used and d.price <= limit]
         pick_from = fresh or [d for d in mains if d.price <= limit] or [cheapest]
         # суп берём, только если основное блюдо не помещается в долю
-        dish = max(pick_from, key=lambda d: (d.course != "суп", spicy_first and d.spicy, d.price, -mains.index(d)))
+        # при столе сначала likely, потом ask (diets.rank: меньше — лучше)
+        dish = max(pick_from, key=lambda d: (tuple(-x for x in diets.rank(d.id, filters["diet"])),
+                                             d.course != "суп" or bool(filters["diet"]), spicy_first and d.spicy,
+                                             d.price, -mains.index(d)))
         _add(result.lines, dish)
         used.add(dish.id)
         spent += dish.price

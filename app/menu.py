@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 
-from app import db
+from app import db, diets
 from app.text import norm
 
 # Кухня гостя → рестораны (в порядке, в каком их советовать) и разделы меню,
@@ -137,9 +137,10 @@ def _matches_words(dish: Dish, words) -> bool:
 def search(*, restaurant: str | None = None, cuisine: str | None = None, courses=None,
            max_price: int | None = None, no_spicy: bool = False, protein: str | None = None,
            allergens=(), avoid=(), vegetarian: bool = False, words=(), name_words=(),
-           real_main: bool = False) -> list[Dish]:
+           real_main: bool = False, diet=(), diet_strict: bool = False) -> list[Dish]:
     """Блюда под условия. Порядок: сначала с точным описанием, без «пикантного»
-    (если просили без острого), потом по цене."""
+    (если просили без острого), при медицинском столе сначала likely, потом ask; потом по цене.
+    diet: номера столов, блюда avoid не берём; diet_strict: только likely (номер стола неизвестен)."""
     allowed_rest = {restaurant} if restaurant else None
     cuisine_map = CUISINES.get(cuisine) if cuisine else None
     if cuisine_map is not None:
@@ -170,5 +171,8 @@ def search(*, restaurant: str | None = None, cuisine: str | None = None, courses
             continue
         if real_main and d.weight_g is not None and d.weight_g < MIN_MAIN_WEIGHT:
             continue
+        if diet and diets.blocked(d.id, diet, diet_strict):
+            continue
         found.append(d)
-    return sorted(found, key=lambda d: (d.ask_operator, no_spicy and d.spice_warning is not None, d.price, d.id))
+    return sorted(found, key=lambda d: (d.ask_operator, diets.rank(d.id, diet), no_spicy and d.spice_warning is not None,
+                                        d.price, d.id))

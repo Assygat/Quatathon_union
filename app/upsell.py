@@ -53,7 +53,7 @@ def _main_restaurant(cart: list[list]) -> str | None:
 
 def suggest(cart: list[list], budget: int | None, *, method: str | None = None, zone: str | None = None,
             declined: bool = False, no_spicy: bool = False, allergens=(), avoid=(),
-            vegetarian: bool = False) -> Offer | None:
+            vegetarian: bool = False, diet=(), diet_strict: bool = False) -> Offer | None:
     if declined or not cart:
         return None
     restaurant = _main_restaurant(cart)
@@ -64,7 +64,8 @@ def suggest(cart: list[list], budget: int | None, *, method: str | None = None, 
     total = sum(menu.get(i).price * q for i, q in cart)
     subtotal = sum(menu.get(i).price * q for i, q in cart if menu.get(i).restaurant == restaurant)
     extras = [d for d in menu.search(restaurant=restaurant, courses=EXTRA_COURSES, no_spicy=no_spicy,
-                                     allergens=allergens, avoid=avoid, vegetarian=vegetarian)
+                                     allergens=allergens, avoid=avoid, vegetarian=vegetarian, diet=diet,
+                                     diet_strict=diet_strict)
               if d.id not in in_cart and not d.ask_operator]
     if not extras:
         return None

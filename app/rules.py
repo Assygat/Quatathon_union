@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app import delivery, wants
+from app import delivery, diets, wants
 from app.text import has_kz_letters, norm
 
 # --- числа словами ---------------------------------------------------------
@@ -109,6 +109,8 @@ class Parsed:
     extra_words: list[str] = field(default_factory=list)
     choice: int | None = None
     diet_table: int | None = None
+    illness: bool = False               # «гастрит», «печень» без номера стола: спросим номер
+    who: dict = field(default_factory=dict)   # чьё ограничение: {"allergens": "self", "diet": "other"}
     menu_id: str | None = None          # «Хочу из меню: … (MK063)» — кнопка «Заказать» на сайте
     items: list[dict] = field(default_factory=list)      # названные блюда с количеством (wants.parse_items)
     remove: list[str] = field(default_factory=list)      # «без плова», «не надо колу»
@@ -263,6 +265,28 @@ def _restrictions(t: str) -> tuple[list[str], list[str]]:
     return allergens, avoid
 
 
+# «у меня аллергия, а у второго стол №5»: у разных людей разные ограничения
+SELF = re.compile(r"\bу меня\b|\bмне\b|\bя\b|\bменде\b|\bмаган\b")
+OTHER = re.compile(r"\bу (?:второго|второй|друга|подруги|жены|мужа|мамы|папы|сына|дочки|дочери|ребенка|коллеги|"
+                   r"брата|сестры|него|нее)\b|\bвторому\b|\bекинши\w*|\bдосым\w*")
+
+
+def _who(t: str) -> dict:
+    """Чьи ограничения: только если в сообщении два человека с разными ограничениями."""
+    out: dict[str, str] = {}
+    for clause in re.split(r"[.;!?]|,?\s+а\s+(?=у\b)|,\s*(?:но|а)\s+", t):
+        person = "other" if OTHER.search(clause) else "self" if SELF.search(clause) else None
+        if person is None:
+            continue
+        if re.search(r"аллерг|непереносим", clause):
+            out.setdefault("allergens", person)
+        if diets.parse_table(clause) or diets.mentions_illness(clause) or re.search(r"\bстол\w*|\bдиет", clause):
+            out.setdefault("diet", person)
+        if re.search(r"\bбез\s+\w+|\bне ест", clause):
+            out.setdefault("avoid", person)
+    return out if len(set(out.values())) > 1 else {}
+
+
 def rest_for_items(t: str, rest: str) -> str:
     """Текст для поиска блюд: без времени и числа людей («через 2 часа» — не 2 порции)."""
     return rest if rest.strip() else t
@@ -348,9 +372,11 @@ def parse(text: str) -> Parsed:
     p.extra_words = p.items[0]["words"] if p.items else []
     if re.fullmatch(r"\s*(\d)\s*[.)]?\s*", t):
         p.choice = int(t.strip()[0])
-    m = re.search(r"стол\w*\s*(?:№|номер|n)?\s*(\d{1,2})", t)
-    if m:
-        p.diet_table = int(m.group(1))
+    p.diet_table = diets.parse_table(t)
+    p.illness = diets.mentions_illness(t)
+    p.who = _who(t)
+    if p.who and p.people is None:
+        p.people = 2            # «у меня аллергия, а у второго гастрит»: гостей двое
     m = re.search(r"\b(mk\d{3})\b", t)
     if m and "из меню" in t:
         p.menu_id = m.group(1).upper()
