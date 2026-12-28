@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import guard, storage
+from app import guard, storage, talk
 from app.config import settings
 from app.hours import DELIVERY, now
 from app.templates import money, t
@@ -350,10 +350,13 @@ def _notify(row: dict, order: dict | None) -> None:
     _send(row, order, text, options)
 
 
-def _send(row: dict, order: dict | None, text: str, options: list[tuple[str, str]], image: str | None = None) -> bool:
-    """Уведомление гостю: сразу в канал, если он умеет, иначе ждёт следующего ответа или опроса веб-чата."""
+def _send(row: dict, order: dict | None, text: str, options: list[tuple[str, str]], image: str | None = None,
+          who: str = "b", note: str | None = None) -> bool:
+    """Уведомление гостю: сразу в канал, если он умеет, иначе ждёт следующего ответа или опроса веб-чата.
+    who и note — для переписки в панели: кто написал (бот или менеджер) и что показать менеджеру."""
     if not order or not row.get("user_id") or not text:
         return False
+    talk.add(row["user_id"], who, note or text, row["order_id"])
     with _db() as con:
         nid = con.execute("INSERT INTO notifications (user_id, order_id, at, text, options, image) VALUES (?,?,?,?,?,?)",
                           (row["user_id"], row["order_id"], _stamp(), text, json.dumps(options), image)).lastrowid
@@ -382,7 +385,7 @@ def send_receipt(order_id: int, restaurant: str | None = None) -> bool:
     if not row.get("user_id"):
         raise OrderError("no_guest", "Гость попросил забыть его: отправить некуда.")
     text = t(order.get("lang") or "ru", "st_receipt", number=f"{order_id:04d}")
-    return _send(row, order, text, [], image=f"/receipt/{token}.png")
+    return _send(row, order, text, [], image=f"/receipt/{token}.png", who="o", note="Отправил чек картинкой")
 
 
 def take_pending(user_id: str) -> list[Notice]:
@@ -401,6 +404,7 @@ def forget(user_id: str) -> None:
     with _db() as con:
         con.execute("DELETE FROM notifications WHERE user_id = ?", (user_id,))
         con.execute("UPDATE order_flow SET user_id = NULL WHERE user_id = ?", (user_id,))
+    talk.forget(user_id)
 
 
 # --- для панели --------------------------------------------------------------

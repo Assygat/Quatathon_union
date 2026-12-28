@@ -229,6 +229,8 @@ def message(body: ChatIn, request: Request, response: Response):
 
 def _payload(reply: engine.Reply) -> dict:
     # card: тот же чек структурой (что до чека, сам чек, вопрос после) — страница рисует карточку
+    if not reply.text and not reply.receipt_url:      # бот молчит: разговор у менеджера
+        return {"reply": None, "note": reply.note, "options": [], "links": []}
     return {"reply": reply.text, "receipt": reply.receipt_url, "card": reply.receipt,
             "options": [{"label": label, "text": text} for label, text in reply.options],
             "links": list(reply.links)}

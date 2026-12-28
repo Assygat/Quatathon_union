@@ -320,7 +320,7 @@ function drawSheet() {
   const o = selected();
   const sig = JSON.stringify(o);
   if (ui.hold && o && sig !== ui.sheetSig && (JSON.parse(ui.sheetSig || "null") || {}).status === o.status) return;
-  if (sig === ui.sheetSig) return;
+  if (sig === ui.sheetSig) { if (o) loadTalk(o); return; }   // переписку обновляем при каждом опросе
   ui.sheetSig = sig;
   ui.hold = false;
   const body = $("body");
@@ -499,17 +499,96 @@ async function keep(o, button) {
   await loadOrders();
 }
 
-// --- разговор с гостем -------------------------------------------------------------------
+// --- разговор с гостем (CLAUDE.md 7.10) ---------------------------------------------------
+// Менеджер пишет гостю через бота. Первое сообщение забирает разговор: бот молчит, пока менеджер
+// не нажмёт «Вернуть боту». Номер — только последние 4 цифры и только пока сервер его помнит.
+
+const talkUi = { id: null, sig: "", busy: false, state: null };
 
 function drawTalk(o) {
   $("talk").hidden = !o;
-  if (!o) return;
-  $("who").replaceChildren("Гость");
-  $("mode").textContent = "Чек и короткие сообщения уходят гостю через бота: в WhatsApp или в веб-чат.";
-  $("log").replaceChildren(el("p", { class: "none", text: "Переписка с гостем появится здесь." }));
+  if (!o) { talkUi.id = null; return; }
+  if (talkUi.id !== o.id) {
+    talkUi.id = o.id;
+    talkUi.sig = "";
+    talkUi.state = null;
+    $("log").replaceChildren();
+    $("say-text").value = "";
+  }
+  paintTalk(o);
+  loadTalk(o);
+}
+
+async function loadTalk(o) {
+  const { status, data } = await api(`/api/panel/orders/${o.id}/talk${restQuery()}`);
+  if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
+  if (status !== 200 || talkUi.id !== o.id) return;
+  talkUi.state = data;
+  paintTalk(o);
+}
+
+function guestTitle(s) {
+  if (s && s.tail) return ["Гость ", el("em", { class: "num", text: `•• ${s.tail.slice(0, 2)} ${s.tail.slice(2)}` })];
+  if (s && s.channel === "whatsapp") return ["Гость из ", el("em", { text: "WhatsApp" })];
+  return ["Гость из ", el("em", { text: "веб-чата" })];
+}
+
+function paintTalk(o) {
+  const s = talkUi.state;
+  $("who").replaceChildren(...guestTitle(s));
+  let mode = "Загружаю переписку…";
+  if (s) mode = !s.can_write ? s.why : s.taken
+    ? "Отвечаете вы. Бот молчит, пока вы не вернёте ему разговор."
+    : "Сейчас отвечает бот. Напишите, и разговор перейдёт к вам.";
+  $("mode").textContent = mode;
+
+  const sig = JSON.stringify(s ? s.log : null);
+  if (sig !== talkUi.sig) {
+    talkUi.sig = sig;
+    const log = $("log");
+    const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    const lines = s && s.log.length
+      ? s.log.map((m) => el("p", { class: m.who, title: hhmm(m.at), text: m.text }))   // только textContent
+      : [el("p", { class: "none", text: s ? "Переписки пока нет. Она хранится 24 часа с передачи заказа." : "" })];
+    log.replaceChildren(...lines);
+    if (nearBottom || !talkUi.busy) log.scrollTop = log.scrollHeight;
+  }
+
+  const can = !!(s && s.can_write);
   const quick = [];
-  if (o.receipt) quick.push(el("button", { type: "button", text: "Отправить чек", onclick: (e) => sendReceipt(o, e.currentTarget) }));
+  if (s && s.taken) quick.push(el("button", { type: "button", text: "Вернуть боту", onclick: (e) => releaseTalk(o, e.currentTarget) }));
+  if (o.receipt) quick.push(el("button", { type: "button", text: "Отправить чек", disabled: !can, onclick: (e) => sendReceipt(o, e.currentTarget) }));
+  quick.push(el("button", { type: "button", text: "Уточняем состав", disabled: !can, onclick: (e) => say(o, { quick: "kitchen" }, e.currentTarget) }));
+  quick.push(el("button", { type: "button", text: "Задержимся на 10 минут", disabled: !can, onclick: (e) => say(o, { quick: "late10" }, e.currentTarget) }));
   $("quick").replaceChildren(...quick);
+  $("say-text").disabled = !can;
+  $("say-btn").disabled = !can;
+}
+
+async function say(o, body, button) {
+  if (talkUi.busy) return;
+  talkUi.busy = true;
+  if (button) button.disabled = true;
+  const { status, data } = await api(`/api/panel/orders/${o.id}/talk${restQuery()}`, { method: "POST", body: JSON.stringify(body) });
+  talkUi.busy = false;
+  if (button) button.disabled = false;
+  if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return false; }
+  if (status !== 200) { toast(data.error || "Сообщение не отправилось.", true); await loadTalk(o); return false; }
+  talkUi.state = data;
+  paintTalk(o);
+  $("log").scrollTop = $("log").scrollHeight;
+  if (!data.sent) toast("Гость увидит сообщение, когда откроет чат.");
+  return true;
+}
+
+async function releaseTalk(o, button) {
+  button.disabled = true;
+  const { status, data } = await api(`/api/panel/orders/${o.id}/talk/release${restQuery()}`, { method: "POST" });
+  if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
+  if (status !== 200) { button.disabled = false; toast(data.error || "Не получилось.", true); return; }
+  talkUi.state = data;
+  paintTalk(o);
+  toast("Разговор снова у бота.");
 }
 
 async function sendReceipt(o, button) {
@@ -519,6 +598,7 @@ async function sendReceipt(o, button) {
   if (status === 401) { showLogin("Сессия закончилась. Войдите снова."); return; }
   if (status !== 200) { toast(data.error || "Чек не отправился.", true); return; }
   toast(data.sent ? `Чек №${o.number} отправлен гостю.` : `Чек №${o.number} ждёт гостя: он увидит его в чате.`);
+  await loadTalk(o);
 }
 
 // --- аналитика ---------------------------------------------------------------------------
@@ -571,6 +651,14 @@ function renderStats(s) {
 
 document.addEventListener("DOMContentLoaded", () => {
   $("login-form").addEventListener("submit", onLogin);
+  $("say").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const o = selected();
+    const input = $("say-text");
+    if (!o || !input.value.trim()) { input.focus(); return; }
+    if (await say(o, { text: input.value }, $("say-btn"))) input.value = "";
+    input.focus();
+  });
   $("logout").addEventListener("click", logout);
   $("rest").addEventListener("change", (e) => {
     ui.rest = e.target.value;

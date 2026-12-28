@@ -74,6 +74,20 @@ def notify(user_id: str, text: str, options, image: str | None = None) -> bool:
     return deliver(wa_id, engine.Reply(text, receipt_url=image, options=tuple(options), numbered=bool(options)))
 
 
+def window_open(user_id: str) -> bool:
+    """Можно ли написать гостю в WhatsApp: он писал меньше 24 часов назад (и сервер это помнит)."""
+    with _recent_lock:
+        wa_id, seen = _recent.get(user_id, ("", 0.0))
+    return bool(wa_id) and time.monotonic() - seen <= WINDOW
+
+
+def tail(user_id: str) -> str | None:
+    """Последние 4 цифры номера для панели: только из памяти, в базе номера нет."""
+    with _recent_lock:
+        wa_id, _ = _recent.get(user_id, ("", 0.0))
+    return wa_id[-4:] if len(wa_id) >= 4 else None
+
+
 _alt_format: set[str] = set()      # хеши номеров, которые Meta приняла только в запасном виде; в памяти
 
 
@@ -164,6 +178,8 @@ channel = MetaChannel()
 
 def deliver(to: str, reply: engine.Reply) -> bool:
     """Один ответ — одно сообщение (каждое платное, CLAUDE.md 6)."""
+    if not reply.text and not reply.receipt_url:
+        return True                 # бот молчит: разговор у менеджера, ничего не отправляем
     base = settings().public_base_url
     if reply.receipt_url and base:
         image = base + reply.receipt_url

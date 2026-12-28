@@ -299,8 +299,8 @@
       if (r.status === 200 && r.data.reply) {
         add({ who: "bot", text: r.data.reply, receipt: r.data.receipt || null, card: r.data.card || null,
               options: r.data.options || [], links: r.data.links || [] });
-      } else if (r.data && r.data.error) {
-        add({ who: "note", text: r.data.error }, false);
+      } else if (r.data && (r.data.error || r.data.note)) {
+        add({ who: "note", text: r.data.error || r.data.note }, false);
       } else if (r.status !== 200) {
         add({ who: "note", text: "Не получилось отправить. Проверьте интернет и попробуйте ещё раз." }, false);
       }

@@ -25,11 +25,13 @@ from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from app import db, orders, receipts, storage
+from app import db, orders, receipts, storage, talk
+from app.channels import meta
 from app.channels.web import _client_ip, _static
 from app.config import settings
 from app.delivery import CITY
 from app.hours import DELIVERY
+from app.templates import t
 
 log = logging.getLogger("quatathon.panel")
 router = APIRouter()
@@ -285,6 +287,87 @@ def send_receipt(order_id: int, request: Request, restaurant: str | None = None,
         return JSONResponse({"error": e.message, "code": e.code}, status_code=e.status)
     log.info("Панель: чек заказа №%04d отправлен гостю (%s)", order_id, "сразу" if sent else "ждёт гостя")
     return _json({"sent": sent})
+
+
+# --- разговор с гостем (CLAUDE.md 7.10) -------------------------------------
+
+QUICK = {"kitchen": "talk_kitchen", "late10": "talk_late10"}
+
+
+def _talk_row(order_id: int, restaurant: str | None) -> tuple[dict, dict]:
+    row, order = orders.get(order_id), storage.get_order(order_id)
+    if not row or not order or (restaurant and row["restaurant"] != restaurant):
+        raise HTTPException(404, "Заказ не найден")
+    return row, order
+
+
+def _talk_state(row: dict) -> dict:
+    """Кто гость (4 цифры номера только из памяти), у кого разговор, можно ли писать и сама переписка."""
+    user = row.get("user_id")
+    whatsapp = row.get("channel") == "meta"
+    if not user:
+        can, why = False, "Гость попросил забыть его: писать некуда."
+    elif whatsapp and not meta.window_open(user):
+        can, why = False, "Гость писал больше 24 часов назад (или сервер перезапускался): WhatsApp не даст отправить."
+    elif not whatsapp and talk.active_order(user) is None:
+        can, why = False, "Прошло больше 24 часов: переписка закрыта."
+    else:
+        can, why = True, ""
+    return {
+        "channel": "whatsapp" if whatsapp else "web",
+        "tail": meta.tail(user) if whatsapp and user else None,
+        "taken": bool(user) and talk.taken(user),
+        "can_write": can, "why": why,
+        "log": talk.history(user, since=row["created_at"]) if user else [],
+    }
+
+
+@router.get("/api/panel/orders/{order_id}/talk")
+def talk_get(order_id: int, request: Request, restaurant: str | None = None):
+    _auth(request)
+    row, _ = _talk_row(order_id, _restaurant(restaurant))
+    return _json(_talk_state(row))
+
+
+class SayIn(BaseModel):
+    text: str = Field(default="", max_length=500)
+    quick: str | None = Field(default=None, max_length=20)
+
+
+@router.post("/api/panel/orders/{order_id}/talk")
+def talk_say(order_id: int, body: SayIn, request: Request, restaurant: str | None = None,
+             x_panel: str | None = Header(default=None)):
+    """Менеджер пишет гостю через бота. Первое сообщение забирает разговор: бот молчит до «Вернуть боту»."""
+    _auth(request)
+    _csrf(x_panel)
+    row, order = _talk_row(order_id, _restaurant(restaurant))
+    lang = order.get("lang") or "ru"
+    if body.quick:
+        if body.quick not in QUICK:
+            return JSONResponse({"error": "Нет такой быстрой фразы."}, status_code=400)
+        text = t(lang, QUICK[body.quick])
+    else:
+        text = " ".join(body.text.split())
+    if not text:
+        return JSONResponse({"error": "Напишите сообщение."}, status_code=400)
+    state = _talk_state(row)
+    if not state["can_write"]:
+        return JSONResponse({"error": state["why"]}, status_code=409)
+    talk.take(row["user_id"], order_id)
+    sent = orders._send(row, order, t(lang, "talk_from", text=text), [], who="o", note=text)
+    return _json({"sent": sent, **_talk_state(row)})
+
+
+@router.post("/api/panel/orders/{order_id}/talk/release")
+def talk_release(order_id: int, request: Request, restaurant: str | None = None,
+                 x_panel: str | None = Header(default=None)):
+    """«Вернуть боту»: дальше на сообщения гостя снова отвечает бот, гостю одна строка об этом."""
+    _auth(request)
+    _csrf(x_panel)
+    row, order = _talk_row(order_id, _restaurant(restaurant))
+    if row.get("user_id") and talk.release(row["user_id"]):
+        orders._send(row, order, t(order.get("lang") or "ru", "talk_back"), [])
+    return _json(_talk_state(row))
 
 
 # --- аналитика ---------------------------------------------------------------

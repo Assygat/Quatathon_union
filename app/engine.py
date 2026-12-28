@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import (card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, reviews, rules, speech, storage, upsell,
+from app import (talk, card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, reviews, rules, speech, storage, upsell,
                  userqueue, wants)
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
@@ -1928,6 +1928,7 @@ class Reply:
     numbered: bool = False           # можно ли ответить цифрой (для WhatsApp)
     receipt: dict | None = None      # чек структурой для веб-чата: {"before", "card", "after"}
     links: tuple[dict, ...] = ()     # веб-чат: ссылки кнопками {"kind": "copy"|"open", "label", "url"}
+    note: str = ""                   # пустой ответ (бот молчит): короткая пометка для веб-чата
 
     @property
     def whatsapp_text(self) -> str:
@@ -1950,6 +1951,15 @@ def handle_reply(msg: IncomingMessage, at: datetime | None = None, ticket: int |
 
 
 def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: list[dict]) -> Reply:
+    # «забудь меня» работает всегда, даже когда разговор у менеджера
+    if talk.taken(msg.user_id) and "profile_forget" not in rules.parse(msg.text or "").intents:
+        # разговор у менеджера (CLAUDE.md 7.10): бот молчит, сообщение гостя видно в панели
+        talk.add(msg.user_id, "g", _said(msg))
+        lang = DialogState.from_dict(storage.load_state(msg.user_id)).lang
+        reply = Reply("", note=t(lang, "talk_held"))
+        if deliver:
+            deliver(reply)
+        return reply
     state = DialogState.from_dict(storage.load_state(msg.user_id))
     state.turns += 1
     before = state.order_id
@@ -1987,6 +1997,7 @@ def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: lis
             storage.save_state(msg.user_id, state.to_dict())
         if order_id:
             orders.start(order_id, msg.user_id, msg.channel)      # заказ появился в панели
+        bot_text = text                 # ответ без уведомлений: они уже есть в переписке
         if state.status != "forgotten":
             # уведомления о статусе, которые канал не смог отправить сам, — перед ответом
             notices = orders.take_pending(msg.user_id)
@@ -1996,6 +2007,11 @@ def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: lis
             notices = []
         token = storage.receipt_token(order_id) if order_id else None
         image = receipts.path(token) if token else next((n.image for n in notices if n.image), None)
+        if order_id:        # переписку для панели храним только с передачи заказа оператору
+            talk.add(msg.user_id, "b", f"Заказ №{order_id:04d} передан оператору", order_id)
+        elif state.status != "forgotten" and talk.active_order(msg.user_id):
+            talk.add(msg.user_id, "g", _said(msg))
+            talk.add(msg.user_id, "b", bot_text)
         reply = Reply(text, order_id, image, tuple(options), number_ok,
                       card.split(text, cards), tuple(links))
     except _Rejected:
@@ -2008,6 +2024,11 @@ def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: lis
     if deliver:
         deliver(reply)
     return reply
+
+
+def _said(msg: IncomingMessage) -> str:
+    """Что написал гость — для переписки в панели. Голосовое и картинки не храним, только пометку."""
+    return (msg.text or "").strip() or ("[голосовое или вложение]" if msg.media else "[пустое сообщение]")
 
 
 def handle(msg: IncomingMessage, at: datetime | None = None, ticket: int | None = None,

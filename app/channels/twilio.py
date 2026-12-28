@@ -102,6 +102,8 @@ FAILURE_TEXT = "Извините, у меня сбой. Попробуйте н�
 def _deliver(to: str, reply: engine.Reply) -> bool:
     """Один ответ = одно сообщение. Чек уходит картинкой в том же сообщении, текст в подписи:
     если картинка не дойдёт, данные заказа всё равно видны."""
+    if not reply.text and not reply.receipt_url:
+        return True                     # бот молчит: разговор у менеджера
     base = settings().public_base_url
     text = reply.whatsapp_text          # кнопок в песочнице нет: те же варианты цифрами
     if reply.receipt_url and base:
