@@ -8,7 +8,7 @@
   var state = { data: null, shown: PAGE, restaurant: "" };
 
   function money(n) {
-    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " ₸";
+    return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0") + "\u00A0₸";
   }
 
   function norm(s) {
@@ -51,13 +51,14 @@
       card.appendChild(b);
       // отзывы: только ссылки туда, где их пишут гости; тексты и рейтинги не копируем
       var links = el("div", "rest-reviews");
+      if ((r.reviews || []).length) links.appendChild(el("span", "reviews-label", "Отзывы:"));
       (r.reviews || []).forEach(function (l) {
         var a = el("a", "review-link", l.label);
         a.href = l.url; a.target = "_blank"; a.rel = "noopener";
         a.setAttribute("aria-label", l.label + ": отзывы о " + r.name);
         links.appendChild(a);
       });
-      if (links.childNodes.length) card.appendChild(links);
+      if (links.childNodes.length > 1) card.appendChild(links);
       box.appendChild(card);
     });
   }

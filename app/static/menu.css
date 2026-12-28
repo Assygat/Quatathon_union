@@ -256,12 +256,17 @@ body {
   * { transition: none !important; scroll-behavior: auto !important; }
 }
 /* карточка ресторана + ссылки на отзывы (2ГИС, Google Maps): ссылки не внутри кнопки */
-.rest-card { flex: 0 0 240px; display: flex; flex-direction: column; gap: 6px; scroll-snap-align: start; }
-.rest-card .rest { flex: 1 1 auto; width: 100%; }
-.rest-reviews { display: flex; flex-wrap: wrap; gap: 6px; }
+/* одна белая карточка одной высоты: сверху ресторан (кнопка-фильтр), снизу ссылки на отзывы */
+.rest-card { flex: 0 0 240px; display: flex; flex-direction: column; scroll-snap-align: start; background: var(--paper);
+             border: 1.5px solid var(--line); border-radius: var(--radius); transition: border-color 0.2s ease; }
+.rest-card:hover { border-color: var(--teal); }
+.rest-card:has(.rest[aria-pressed="true"]) { border-color: var(--teal); box-shadow: inset 0 0 0 1.5px var(--teal); }
+.rest-card .rest { flex: none; width: 100%; border: 0; background: transparent; box-shadow: none; }
+.rest-reviews { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding: 0 14px 12px; }
 .review-link { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border-radius: 999px;
                background: var(--paper); border: 1px solid var(--line); color: var(--teal); font-size: 13px; font-weight: 600;
                text-decoration: none; }
+.reviews-label { flex-basis: 100%; font-size: 13px; color: var(--muted); }
 .review-link:hover { border-color: var(--teal); }
 .review-link:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
 .rest-card .rest { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; }

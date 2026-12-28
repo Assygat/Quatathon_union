@@ -14,7 +14,7 @@
   var member = localStorage.getItem("member:" + code) || "";
   var dishes = [], last = null, busy = false;
 
-  function money(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " ₸"; }
+  function money(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0") + "\u00A0₸"; }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;

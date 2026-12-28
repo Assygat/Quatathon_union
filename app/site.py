@@ -83,7 +83,7 @@ def restaurants(at: datetime) -> list[dict]:
             "open": any(b["open"] for b in branches),
             "next_order": _when(slot.time.astimezone(hours.TZ), at) if slot else None,
             "kids_menu": menu.has_kids_menu(name),
-            "reviews": [{"label": b["label"], "url": b["url"]} for b in reviews.buttons(name)],   # 2ГИС и Google Maps
+            "reviews": [{"label": b["label"], "url": b["url"]} for b in reviews.buttons(name, "2ГИС", "Google Maps", short=True)],   # 2ГИС и Google Maps
         })
     return out
 

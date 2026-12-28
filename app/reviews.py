@@ -39,14 +39,21 @@ def branch_links(restaurant: str) -> list[dict]:
     return out
 
 
-def buttons(restaurant: str, label_2gis: str = "Открыть в 2ГИС", label_google: str = "Открыть в Google Maps") -> list[dict]:
-    """Кнопки-ссылки для чата и /menu: одна на 2ГИС (поиск по названию) и по одной на Google Maps для каждого филиала."""
+def _short(address: str) -> str:
+    return address.rsplit(",", 1)[-1].strip()      # «пр. Абилкайыр-хана, 52а» → «52а»
+
+
+def buttons(restaurant: str, label_2gis: str = "Открыть в 2ГИС", label_google: str = "Открыть в Google Maps",
+            short: bool = False) -> list[dict]:
+    """Кнопки-ссылки для чата и /menu: одна на 2ГИС (поиск по названию) и по одной на Google Maps для каждого филиала.
+
+    short: на /menu адрес уже написан в карточке, поэтому у филиала подпись короткая: «Google Maps · 52а»."""
     branches = branch_links(restaurant)
     if not branches:
         return []
     several = len(branches) > 1
     out = [{"kind": "open", "label": label_2gis, "url": branches[0]["twogis"]}]
-    out += [{"kind": "open", "label": label_google + (f" · {b['address']}" if several else ""), "url": b["google"]}
+    out += [{"kind": "open", "label": label_google + (f" · {_short(b['address']) if short else b['address']}" if several else ""), "url": b["google"]}
             for b in branches]
     return out
 

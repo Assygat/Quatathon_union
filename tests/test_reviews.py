@@ -70,3 +70,11 @@ def test_menu_site_shows_review_links():
     for r in data["restaurants"]:
         urls = [link["url"] for link in r["reviews"]]
         assert any(TWOGIS.match(u) for u in urls) and any(GOOGLE.match(u) for u in urls)
+
+
+def test_menu_review_labels_are_short_but_keep_branch():
+    """На /menu адрес уже в карточке: подписи «2ГИС» и «Google Maps · 52а», ссылки те же."""
+    full = reviews.buttons("Traveler's Coffee")
+    short = reviews.buttons("Traveler's Coffee", "2ГИС", "Google Maps", short=True)
+    assert [b["label"] for b in short] == ["2ГИС", "Google Maps · 67", "Google Maps · 52а"]
+    assert [b["url"] for b in short] == [b["url"] for b in full]

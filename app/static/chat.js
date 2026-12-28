@@ -31,7 +31,10 @@
   function scrollDown() { log.scrollTop = log.scrollHeight; }
 
   // «*жирный*» — разметка WhatsApp; в веб-чате звёздочки не показываем
-  function plain(text) { return (text || "").replace(/\*([^*\n]+)\*/g, "$1"); }
+  function plain(text) {
+    return (text || "").replace(/\*([^*\n]+)\*/g, "$1")
+      .replace(/(\d) (?=\d{3}(?!\d))/g, "$1\u00A0").replace(/(\d) ₸/g, "$1\u00A0₸");
+  }
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -40,7 +43,7 @@
     return e;
   }
 
-  function money(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, " ") + " ₸"; }
+  function money(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, "\u00A0") + "\u00A0₸"; }
 
   // Карточка-чек: те же данные, что в тексте для WhatsApp, цены справа
   // Ссылки в ответе бота (общий стол): кликабельные и с кнопкой «Скопировать». Только наш сайт.
