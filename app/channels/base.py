@@ -14,6 +14,7 @@ from typing import Protocol
 class Media:
     url: str
     content_type: str  # image/webp — стикер, audio/ogg — голосовое, image/jpeg — фото
+    data: bytes = field(default=b"", repr=False)   # веб-чат присылает аудио сразу; только в памяти
 
 
 @dataclass(frozen=True)

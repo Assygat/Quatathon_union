@@ -7,6 +7,7 @@
 - Посетитель получает случайный номер сессии в cookie. По его хешу движок
   хранит диалог, поэтому у каждого посетителя свой разговор.
 - POST /chat/api/message: одно сообщение гостя → один ответ бота (JSON).
+- POST /chat/api/voice: голосовое (аудио в теле запроса, до 2 МБ) → тот же ответ; аудио не сохраняется.
 - POST /chat/api/reset: «Начать заново», текущий диалог стирается (профиль остаётся).
 - Защита: не чаще одного сообщения в секунду и не больше 15 в минуту на сессию,
   40 в минуту на один адрес; текст длиннее 500 знаков движок не разбирает.
@@ -24,11 +25,12 @@ from collections import deque
 from pathlib import Path
 
 from fastapi import APIRouter, Request, Response
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
-from app import engine, orders, storage
-from app.channels.base import IncomingMessage
+from app import engine, orders, speech, storage
+from app.channels.base import IncomingMessage, Media
 from app.templates import t
 
 log = logging.getLogger("quatathon.web")
@@ -83,6 +85,7 @@ class RateLimiter:
 
 per_session = RateLimiter(per_minute=15, min_gap=1.0)
 per_poll = RateLimiter(per_minute=30)          # опрос уведомлений о статусе заказа
+per_voice = RateLimiter(per_minute=6)           # голосовые дороже: каждое — запрос к ИИ
 per_ip = RateLimiter(per_minute=300)            # высокий: жюри и гости часто сидят в одном Wi-Fi
 
 
@@ -195,10 +198,49 @@ def message(body: ChatIn, request: Request, response: Response):
         return _no_store(JSONResponse({"reply": None, "duplicate": True}))
     reply = engine.handle_reply(IncomingMessage("web", msg_id, uid, body.text))
     _no_store(response)
+    return _payload(reply)
+
+
+def _payload(reply: engine.Reply) -> dict:
     # card: тот же чек структурой (что до чека, сам чек, вопрос после) — страница рисует карточку
     return {"reply": reply.text, "receipt": reply.receipt_url, "card": reply.receipt,
             "options": [{"label": label, "text": text} for label, text in reply.options],
             "links": list(reply.links)}
+
+
+VOICE_TYPES = {"audio/wav", "audio/x-wav", "audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/aac"}
+
+
+@router.post("/chat/api/voice")
+async def voice(request: Request, response: Response):
+    """Голосовое из веб-чата: аудио в теле запроса. Не сохраняем: байты живут только до ответа."""
+    sid, new = _session(request)
+    if not per_ip.allow(_client_ip(request)) or not per_session.allow(sid) or not per_voice.allow(sid):
+        return _too_fast()
+    kind = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    if kind not in VOICE_TYPES:
+        return JSONResponse({"error": "Такой формат аудио не поддерживается."}, status_code=415)
+    if int(request.headers.get("content-length") or 0) > speech.MAX_BYTES:
+        return JSONResponse({"error": t("ru", "voice_too_long")}, status_code=413)
+    audio = bytearray()
+    async for chunk in request.stream():
+        audio += chunk
+        if len(audio) > speech.MAX_BYTES:
+            return JSONResponse({"error": t("ru", "voice_too_long")}, status_code=413)
+    if not audio:
+        return JSONResponse({"error": t("ru", "voice_unclear")}, status_code=400)
+    if new:
+        _set_cookie(request, response, sid)
+    uid = user_id(sid)
+    raw_id = request.headers.get("x-message-id", "")
+    msg_id = raw_id if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", raw_id) else secrets.token_hex(8)
+    if not storage.first_time(f"web:{uid}:{msg_id}", "web"):
+        return _no_store(JSONResponse({"reply": None, "duplicate": True}))
+    msg = IncomingMessage("web", msg_id, uid, "", (Media("web:voice", kind, bytes(audio)),))
+    del audio
+    reply = await run_in_threadpool(engine.handle_reply, msg)
+    _no_store(response)
+    return _payload(reply)
 
 
 @router.get("/chat/api/updates")

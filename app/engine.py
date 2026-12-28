@@ -27,7 +27,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app import (card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, reviews, rules, storage, upsell,
+from app import (card, db, delivery, diets, guard, hours, table, llm, menu, orders, planner, profile, receipts, reviews, rules, speech, storage, upsell,
                  userqueue, wants)
 from app.channels.base import IncomingMessage
 from app.delivery import CITY, SUBURB
@@ -1196,8 +1196,33 @@ def respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     return reply
 
 
+def _voice(state: DialogState, media, user_id: str) -> tuple[str, str]:
+    """Голосовое → (готовый ответ, текст для разбора). Длинное сначала повторяем и спрашиваем «Верно?»."""
+    if state.status in ("details", "confirm"):
+        return t(state.lang, "voice_private"), ""     # адрес и телефон в сервис ИИ не отправляем
+    heard = speech.transcribe(media, user_id)
+    state.ai_tokens += heard.tokens
+    if heard.outcome == "too_big":
+        return t(state.lang, "voice_too_long"), ""
+    if heard.outcome == "unclear":
+        return t(state.lang, "voice_unclear"), ""
+    if not heard.text:
+        return t(state.lang, "voice_off"), ""            # нет ключа, лимит, сбой: просим написать
+    if len(re.findall(r"\w+", heard.text)) <= 2:
+        return "", heard.text                             # «да», «самовывоз», «двое»: как набранный ответ
+    lang = rules.parse(heard.text).lang or state.lang
+    state.voice_pending = heard.text
+    state.once_options = [[t(lang, "btn_voice_yes"), "да"], [t(lang, "btn_voice_no"), "нет"]]
+    return t(lang, "voice_confirm", heard=heard.text.replace("₸", "тенге")), ""
+
+
 def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     text = (msg.text or "").strip()
+    audio = speech.audio_of(msg) if not text else None
+    if audio is not None:
+        answer, text = _voice(state, audio, msg.user_id)
+        if answer:
+            return answer
     if not text:
         return t(state.lang, "no_text")
     if len(text) > MAX_TEXT:
@@ -1208,6 +1233,14 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
             return t(state.lang, "rated")
     if re.fullmatch(r"\d", text) and 1 <= int(text) <= len(state.options):
         text = state.options[int(text) - 1]      # «2» в WhatsApp = вторая кнопка из прошлого ответа
+    if state.voice_pending and audio is None:
+        pending, state.voice_pending = state.voice_pending, ""
+        said = rules.parse(text).yes
+        if said is True:
+            text = pending                       # «Верно» → разбираем то, что гость сказал голосом
+        elif said is False:
+            return t(state.lang, "voice_again")
+        # иначе гость написал что-то новое: голосовое забываем, разбираем новое
     at = at.astimezone(hours.TZ)
 
     # В адресе бывают слова, похожие на заказ («ул. Восточная 5»): после набора их не считаем

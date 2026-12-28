@@ -11,6 +11,7 @@ from twilio.request_validator import RequestValidator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import engine, storage  # noqa: E402
+from app.templates import t  # noqa: E402
 from app.channels import twilio  # noqa: E402
 from app.main import app  # noqa: E402
 
@@ -99,15 +100,15 @@ def test_different_messages_both_answered(client, env):
     assert len(env.messages.sent) == 2      # на каждое сообщение ровно один ответ
 
 
-@pytest.mark.parametrize("extra", [
-    {"NumMedia": "1", "MediaUrl0": "https://api.twilio.com/media/1", "MediaContentType0": "image/webp"},  # стикер
-    {"NumMedia": "1", "MediaUrl0": "https://api.twilio.com/media/2", "MediaContentType0": "audio/ogg"},   # голос
-    {},                                                                                                   # пусто
+@pytest.mark.parametrize("extra, answer", [
+    ({"NumMedia": "1", "MediaUrl0": "https://api.twilio.com/media/1", "MediaContentType0": "image/webp"}, "no_text"),  # стикер
+    ({"NumMedia": "1", "MediaUrl0": "https://api.twilio.com/media/2", "MediaContentType0": "audio/ogg"}, "voice_off"),  # голос без ИИ
+    ({}, "no_text"),                                                                                                  # пусто
 ])
-def test_non_text_does_not_crash(client, env, extra):
+def test_non_text_does_not_crash(client, env, extra, answer):
     data = params(body="", **extra)
     assert post(client, data).status_code == 200
-    assert env.messages.sent[0]["body"] == engine.NO_TEXT
+    assert env.messages.sent[0]["body"] == t("ru", answer)
 
 
 def test_missing_token_means_not_configured(client, env, monkeypatch):

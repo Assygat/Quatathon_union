@@ -6,7 +6,7 @@
 
 import pytest
 
-from app import llm
+from app import llm, speech
 
 
 @pytest.fixture(autouse=True)
@@ -15,4 +15,5 @@ def no_real_ai(monkeypatch):
     for key in ("META_TOKEN", "META_PHONE_NUMBER_ID", "META_APP_SECRET", "META_VERIFY_TOKEN", "PANEL_PASSWORD"):
         monkeypatch.setenv(key, "")      # ключи Meta из .env в тестах не используются: сеть не трогаем
     monkeypatch.setattr(llm, "transport", None)
+    monkeypatch.setattr(speech, "transport", None)
     llm.reset_cooldown()

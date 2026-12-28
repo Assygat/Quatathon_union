@@ -8,6 +8,7 @@
   var form = document.getElementById("form");
   var input = document.getElementById("input");
   var send = document.getElementById("send");
+  var mic = document.getElementById("mic");
   var counter = document.getElementById("counter");
   var examples = document.getElementById("examples");
   var chips = document.getElementById("chips");
@@ -253,6 +254,7 @@
   function setBusy(value) {
     busy = value;
     send.disabled = value;
+    if (mic && !recording) mic.disabled = value;
   }
 
   function updateCounter() {
@@ -272,18 +274,23 @@
     input.value = "";
     updateCounter();
     setBusy(true);
+    exchange(fetch("/chat/api/message", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ text: text, id: newId() })
+    }));
+  }
+
+  // Ответ бота на сообщение или голосовое: одинаково показываем ответ, ошибку или «нет связи»
+  function exchange(request) {
+    setBusy(true);
     var pending = bubble({ who: "bot pending", text: "Бот отвечает" });
     pending.setAttribute("aria-label", "Бот отвечает");
     var dots = document.createElement("span");
     dots.className = "dots";
     pending.appendChild(dots);
-
-    fetch("/chat/api/message", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ text: text, id: newId() })
-    }).then(function (res) {
+    request.then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         return { status: res.status, data: data };
       });
@@ -304,6 +311,82 @@
       setBusy(false);
       input.focus();
     });
+  }
+
+  // --- голосовое: запись в браузере → WAV 16 кГц → /chat/api/voice. Аудио нигде не сохраняется ---
+  var recording = null;
+  var MAX_SECONDS = 30;
+
+  function wav(chunks, rate) {
+    var length = chunks.reduce(function (n, c) { return n + c.length; }, 0);
+    var ratio = rate / 16000, out = new Int16Array(Math.floor(length / ratio)), all = new Float32Array(length), at = 0;
+    chunks.forEach(function (c) { all.set(c, at); at += c.length; });
+    for (var i = 0; i < out.length; i++) {
+      var s = Math.max(-1, Math.min(1, all[Math.floor(i * ratio)]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    var buf = new ArrayBuffer(44 + out.length * 2), v = new DataView(buf);
+    function str(o, s) { for (var k = 0; k < s.length; k++) v.setUint8(o + k, s.charCodeAt(k)); }
+    str(0, "RIFF"); v.setUint32(4, 36 + out.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true);
+    v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data");
+    v.setUint32(40, out.length * 2, true);
+    new Int16Array(buf, 44).set(out);
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  function stopRecording(sendIt) {
+    var r = recording;
+    if (!r) return;
+    recording = null;
+    clearInterval(r.timer);
+    r.node.disconnect(); r.source.disconnect();
+    r.stream.getTracks().forEach(function (tr) { tr.stop(); });
+    r.ctx.close();
+    mic.setAttribute("aria-pressed", "false");
+    mic.setAttribute("aria-label", "Записать голосовое");
+    input.placeholder = r.placeholder;
+    var seconds = Math.round((Date.now() - r.started) / 1000);
+    if (!sendIt || seconds < 1) { setBusy(false); return; }
+    showExamples(false);
+    clearOptions();
+    add({ who: "guest", text: "Голосовое сообщение, " + seconds + " с" });
+    exchange(fetch("/chat/api/voice", {
+      method: "POST",
+      headers: { "Content-Type": "audio/wav", "X-Message-Id": newId() },
+      credentials: "same-origin",
+      body: wav(r.chunks, r.ctx.sampleRate)
+    }));
+  }
+
+  function startRecording() {
+    if (busy || recording) return;
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      var Ctx = window.AudioContext || window.webkitAudioContext, ctx = new Ctx();
+      var source = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
+      var r = { stream: stream, ctx: ctx, source: source, node: node, chunks: [], started: Date.now(),
+                placeholder: input.placeholder };
+      node.onaudioprocess = function (e) { r.chunks.push(new Float32Array(e.inputBuffer.getChannelData(0))); };
+      source.connect(node); node.connect(ctx.destination);
+      r.timer = setInterval(function () {
+        var s = Math.round((Date.now() - r.started) / 1000);
+        input.placeholder = "Говорите… " + s + " с из " + MAX_SECONDS + ". Нажмите микрофон, чтобы отправить";
+        if (s >= MAX_SECONDS) stopRecording(true);
+      }, 500);
+      recording = r;
+      busy = true; send.disabled = true;
+      mic.setAttribute("aria-pressed", "true");
+      mic.setAttribute("aria-label", "Остановить и отправить голосовое");
+      input.placeholder = "Говорите… нажмите микрофон, чтобы отправить";
+    }).catch(function () {
+      add({ who: "note", text: "Нет доступа к микрофону. Разрешите его в браузере или напишите текстом." }, false);
+    });
+  }
+
+  if (mic && window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia &&
+      (window.AudioContext || window.webkitAudioContext)) {
+    mic.hidden = false;
+    mic.addEventListener("click", function () { if (recording) stopRecording(true); else startRecording(); });
   }
 
   function startOver() {

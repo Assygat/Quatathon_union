@@ -46,6 +46,7 @@ class DialogState:
     turns: int = 0                      # сколько сообщений гостя обработано
     ai_tokens: int = 0                  # токены ИИ на этот заказ: для расчёта стоимости в PDF
     options: list[str] = field(default_factory=list)     # тексты кнопок последнего ответа: «2» = вторая кнопка
+    voice_pending: str = ""              # распознанное голосовое ждёт «Верно?»
     once_options: list = field(default_factory=list)     # кнопки только к следующему ответу: [[надпись, текст]]
     diet_table: int | None = None       # медицинский стол, который назвал гость
     diet_unknown: bool = False          # «гастрит», а номер стола гость не знает: только мягкие блюда

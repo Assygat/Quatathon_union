@@ -256,6 +256,15 @@ body {
   transition: background-color 0.2s ease, opacity 0.2s ease;
 }
 .send:hover { background: #F57A28; }
+.mic { flex: none; width: 48px; height: 48px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--paper);
+       color: var(--teal); cursor: pointer; display: grid; place-items: center; transition: background-color 0.2s ease; }
+.mic:hover { border-color: var(--teal); }
+.mic[aria-pressed="true"] { background: var(--teal); border-color: var(--teal); color: var(--paper); }
+.mic:disabled { opacity: 0.5; cursor: wait; }
+@media (prefers-reduced-motion: no-preference) {
+  .mic[aria-pressed="true"] { animation: rec 1.2s ease-in-out infinite; }
+  @keyframes rec { 50% { box-shadow: 0 0 0 6px rgba(11, 79, 92, 0.18); } }
+}
 .send:disabled { opacity: 0.5; cursor: wait; }
 
 :focus-visible { outline: 3px solid var(--orange); outline-offset: 2px; }
