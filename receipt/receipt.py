@@ -106,6 +106,15 @@ def _icon(size=170):
     return Image.open(ICON).convert("RGB").resize((size, size), Image.LANCZOS), mask.resize((size, size), Image.LANCZOS)
 
 
+@lru_cache(maxsize=3)          # одна картинка 1080×~1500 — около 5 МБ памяти, держим три
+def _backdrop(height):
+    """Фон с наложенным снегом. Рисунок одинаковый у всех чеков одной высоты, поэтому считаем его
+    один раз на высоту (сглаживание снега — самая дорогая часть картинки); _paint берёт копию."""
+    img, snow = _background(height)
+    img.paste(snow, (0, 0), snow)
+    return img
+
+
 def _background(height):
     """Солнечный фон со снегопадом и сугробом. Рисунок одинаковый у всех чеков одной высоты."""
     a, b = _rgb(SUN_TOP), _rgb(SUN_BOTTOM)
@@ -131,7 +140,14 @@ def _background(height):
 
 
 def _drift(img, height):
-    """Сугроб поверх нижнего края листа."""
+    """Сугроб поверх нижнего края листа. Форма, тень и цвет от высоты не зависят: считаем один раз."""
+    shape, shadow, snow = _drift_parts()
+    img.paste(Image.new("RGB", (W, DRIFT), "#C99B62"), (0, height - DRIFT - 8), shadow)
+    img.paste(snow, (0, height - DRIFT), shape)
+
+
+@lru_cache(maxsize=1)
+def _drift_parts():
     k = 2
     shape = Image.new("L", (W * k, DRIFT * k), 0)
     top = [(x * k, (64 - 30 * math.cos((x - 190) / 172) - 10 * math.sin(x / 95)) * k) for x in range(0, W + 1, 4)]
@@ -139,18 +155,16 @@ def _drift(img, height):
     shape = shape.resize((W, DRIFT), Image.LANCZOS)
     # мягкая тень над сугробом, чтобы белый снег читался на белом листе
     shadow = shape.filter(ImageFilter.GaussianBlur(14)).point(lambda v: v * 5 // 10)
-    img.paste(Image.new("RGB", (W, DRIFT), "#C99B62"), (0, height - DRIFT - 8), shadow)
     a, b = _rgb(SNOW), _rgb(SHADE)
     strip = Image.new("RGB", (1, DRIFT))
     strip.putdata([tuple(round(p + (q - p) * y / DRIFT) for p, q in zip(a, b)) for y in range(DRIFT)])
-    img.paste(strip.resize((W, DRIFT)), (0, height - DRIFT), shape)
+    return shape, shadow, strip.resize((W, DRIFT))
 
 
 def _paint(order, height, final=True):
     t = T[order.get("lang", "ru")]
     if final:
-        img, snow = _background(height)
-        img.paste(snow, (0, 0), snow)
+        img = _backdrop(height).copy()
     else:
         img = Image.new("RGB", (W, height), PAPER)    # черновой проход только меряет высоту
     d = ImageDraw.Draw(img)

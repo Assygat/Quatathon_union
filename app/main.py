@@ -14,6 +14,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 
 from app import brand, db, legal, panel, pay_page, receipts, site, table_page
 from app.channels import meta, twilio, web
@@ -28,6 +29,9 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="QUATATHON: AI-гид MK Family", lifespan=lifespan)
+# Сжатие текста (HTML, CSS, JS, JSON, SVG): меню 399 КБ → 61 КБ, логотипы втрое меньше.
+# Картинки PNG/WebP и шрифты уже сжаты, их Starlette не трогает. Уровень 6: почти как 9, но быстрее на слабом CPU.
+app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 app.include_router(meta.router)      # WhatsApp: официальный Cloud API, тестовый номер Meta
 app.include_router(twilio.router)    # выключен, пока TWILIO_AUTH_TOKEN пустой (отвечает 503)
 app.include_router(web.router)

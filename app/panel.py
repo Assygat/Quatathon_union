@@ -245,9 +245,10 @@ def me(request: Request):
 
 # --- заказы ------------------------------------------------------------------
 
-def card(row: dict) -> dict | None:
-    """Карточка заказа для панели: чек, время, адрес, оплата, ограничения, следующий шаг."""
-    order = storage.get_order(row["order_id"])
+def card(row: dict, known: tuple[dict, str | None] | None = None) -> dict | None:
+    """Карточка заказа для панели: чек, время, адрес, оплата, ограничения, следующий шаг.
+    known — заказ и ссылка на чек, уже прочитанные для всего списка (storage.orders_for_panel)."""
+    order, token = known if known else (storage.get_order(row["order_id"]), storage.receipt_token(row["order_id"]))
     if not order:
         return None
     items = [{"name": i["name"], "qty": i["qty"], "sum": i["price"] * i["qty"]} for i in order.get("items", [])]
@@ -283,7 +284,7 @@ def card(row: dict) -> dict | None:
         "next": [{"to": s, "label": orders.ACTIONS[s]} for s in orders.allowed(row)],
         "waiting_payment": row["status"] == orders.ACCEPTED and row["payment"] == "card",
         "cancel_requested": bool(row.get("cancel_req")) and row["status"] in (orders.ACCEPTED, orders.PAID),
-        "receipt": receipts.path(token) if (token := storage.receipt_token(row["order_id"])) else None,
+        "receipt": receipts.path(token) if token else None,
     }
 
 
@@ -297,7 +298,9 @@ def allergy_line(x: dict) -> str:
 def list_orders(request: Request, restaurant: str | None = None):
     rest = _scoped(request, restaurant)
     own = _auth(request)
-    cards = [c for c in (card(r) for r in orders.rows(rest)) if c]
+    rows = orders.rows(rest)
+    known = storage.orders_for_panel([r["order_id"] for r in rows])
+    cards = [c for c in (card(r, known[r["order_id"]]) for r in rows if r["order_id"] in known) if c]
     # вызовы оператора не привязаны к ресторану: их видит только вход на всю сеть
     return _json({"orders": cards, "handoffs": 0 if own else len(storage.handoffs_recent(50))})
 
@@ -434,8 +437,9 @@ def stats(restaurant: str | None = None, network: bool = True) -> dict:
     """Только настоящие данные из базы. Нет данных — пустые списки, ничего не придумываем.
     network=False — вход одного ресторана: поиск и вызовы оператора общие на сеть, их не показываем."""
     rows = orders.rows(restaurant)
-    done = [(r, storage.get_order(r["order_id"])) for r in rows if r["status"] not in orders.CLOSED]
-    done = [(r, o) for r, o in done if o]
+    open_ = [r for r in rows if r["status"] not in orders.CLOSED]
+    known = storage.orders_for_panel([r["order_id"] for r in open_])     # одним подключением
+    done = [(r, known[r["order_id"]][0]) for r in open_ if r["order_id"] in known]
     revenue = sum(o["total"] for _, o in done)
     dishes: Counter = Counter()
     for _, o in done:

@@ -72,6 +72,16 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
+def _schema(con) -> None:
+    con.executescript(SCHEMA)
+    columns = {c[1] for c in con.execute("PRAGMA table_info(shared_tables)")}
+    if "summary" not in columns:
+        con.execute("ALTER TABLE shared_tables ADD COLUMN summary TEXT")   # база до 29.12
+    if "short" not in columns:
+        con.execute("ALTER TABLE shared_tables ADD COLUMN short TEXT")     # короткий код, 29.12
+    con.execute("CREATE INDEX IF NOT EXISTS shared_tables_short ON shared_tables(short)")
+
+
 @contextmanager
 def _db(write: bool = False):
     """Соединение с runtime.db. write=True: BEGIN IMMEDIATE — запись по одной, проверка и запись вместе."""
@@ -80,13 +90,7 @@ def _db(write: bool = False):
     con.row_factory = sqlite3.Row
     try:
         con.execute("PRAGMA secure_delete = ON")     # удалённые имена затираются в файле базы, а не остаются в нём
-        con.executescript(SCHEMA)
-        columns = {c[1] for c in con.execute("PRAGMA table_info(shared_tables)")}
-        if "summary" not in columns:
-            con.execute("ALTER TABLE shared_tables ADD COLUMN summary TEXT")   # база до 29.12
-        if "short" not in columns:
-            con.execute("ALTER TABLE shared_tables ADD COLUMN short TEXT")     # короткий код, 29.12
-        con.execute("CREATE INDEX IF NOT EXISTS shared_tables_short ON shared_tables(short)")
+        storage.once(con, "table", _schema)
         con.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         try:
             yield con

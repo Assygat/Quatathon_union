@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
@@ -41,13 +42,29 @@ def _stamp() -> str:
     return now().isoformat(timespec="seconds")
 
 
+# Таблицы каждого модуля создаём один раз на файл базы, а не при каждом подключении: схема стоит
+# около миллисекунды, панель открывает десятки подключений за один опрос, на слабом сервере это секунды.
+# Файл узнаём по пути и времени создания: удалили и создали заново — таблицы создаются снова.
+_READY: dict[tuple, set[str]] = {}
+
+
+def once(con: sqlite3.Connection, name: str, setup) -> None:
+    """setup(con) — создание таблиц модуля name; выполняется один раз для этого файла базы."""
+    st = os.stat(DB)
+    done = _READY.setdefault((str(DB), st.st_ctime_ns, st.st_ino), set())
+    if name not in done:
+        setup(con)
+        done.add(name)
+
+
 @contextmanager
 def _connect():
     """Соединение с рабочей базой: сохраняет изменения и всегда закрывается."""
-    DB.parent.mkdir(parents=True, exist_ok=True)
+    if not os.path.exists(DB):
+        DB.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB, timeout=10)
     try:
-        con.executescript(SCHEMA)
+        once(con, "storage", lambda c: c.executescript(SCHEMA))
         with con:
             yield con
     finally:
@@ -153,6 +170,18 @@ def get_order(order_id: int) -> dict | None:
     with _connect() as con:
         row = con.execute("SELECT total, payload FROM orders WHERE id = ?", (order_id,)).fetchone()
     return {"total": row[0], **json.loads(row[1])} if row else None
+
+
+def orders_for_panel(order_ids: list[int]) -> dict[int, tuple[dict, str | None]]:
+    """Заказы и ссылки на чек для списка панели одним подключением, а не двумя на каждый заказ."""
+    if not order_ids:
+        return {}
+    marks = ",".join("?" * len(order_ids))
+    with _connect() as con:
+        found = {oid: {"total": total, **json.loads(payload)} for oid, total, payload in con.execute(
+            f"SELECT id, total, payload FROM orders WHERE id IN ({marks})", order_ids)}
+        tokens = dict(con.execute(f"SELECT order_id, token FROM receipts WHERE order_id IN ({marks})", order_ids))
+    return {oid: (order, tokens.get(oid)) for oid, order in found.items()}
 
 
 def save_receipt(token: str, order_id: int) -> None:

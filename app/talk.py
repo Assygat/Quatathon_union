@@ -44,7 +44,7 @@ def _stamp(dt=None) -> str:
 @contextmanager
 def _db():
     with storage._connect() as con:
-        con.executescript(SCHEMA)
+        storage.once(con, "talk", lambda c: c.executescript(SCHEMA))
         cutoff = _stamp(hours.now() - KEEP)
         con.execute("DELETE FROM talk_log WHERE at < ?", (cutoff,))       # старше 24 часов не храним
         con.execute("DELETE FROM talk_owner WHERE since < ?", (cutoff,))

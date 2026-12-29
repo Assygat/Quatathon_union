@@ -95,12 +95,16 @@ def _stamp() -> str:
 def _db():
     """Соединение с рабочей базой (data/runtime.db) и таблицами этого модуля."""
     with storage._connect() as con:
-        con.executescript(SCHEMA)
-        if "cancel_req" not in {r[1] for r in con.execute("PRAGMA table_info(order_flow)")}:
-            con.execute("ALTER TABLE order_flow ADD COLUMN cancel_req TEXT")   # база до 28.12
-        if "image" not in {r[1] for r in con.execute("PRAGMA table_info(notifications)")}:
-            con.execute("ALTER TABLE notifications ADD COLUMN image TEXT")     # чек картинкой из панели
+        storage.once(con, "orders", _schema)
         yield con
+
+
+def _schema(con) -> None:
+    con.executescript(SCHEMA)
+    if "cancel_req" not in {r[1] for r in con.execute("PRAGMA table_info(order_flow)")}:
+        con.execute("ALTER TABLE order_flow ADD COLUMN cancel_req TEXT")   # база до 28.12
+    if "image" not in {r[1] for r in con.execute("PRAGMA table_info(notifications)")}:
+        con.execute("ALTER TABLE notifications ADD COLUMN image TEXT")     # чек картинкой из панели
 
 
 # --- переходы ----------------------------------------------------------------

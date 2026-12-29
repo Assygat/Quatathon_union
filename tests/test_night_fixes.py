@@ -346,3 +346,70 @@ def test_slow_ai_with_default_budget_answers_within_8_seconds(ai, monkeypatch):
     r = g(ASKS[0])
     assert time.monotonic() - start < 8
     assert "Wok Point" in r and "Итого" in r
+
+
+# --- 4. слабый сервер: сжатие, база без лишних подключений, чек без пересчёта фона ----------
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import panel, receipts  # noqa: E402
+from app.main import app  # noqa: E402
+from receipt import receipt as receipt_png  # noqa: E402
+from tests import test_panel  # noqa: E402
+
+
+def test_text_is_gzipped_images_are_not():
+    c = TestClient(app)
+    for url in ("/", "/menu", "/chat", "/menu/api/data", "/brand/logo/logo.svg", "/chat/static/chat.js"):
+        r = c.get(url, headers={"Accept-Encoding": "gzip"})
+        assert r.status_code == 200 and r.headers.get("content-encoding") == "gzip", url
+    data = c.get("/menu/api/data", headers={"Accept-Encoding": "gzip"})
+    assert len(data.json()["dishes"]) == 763                 # сжатие ничего не теряет
+    for url in ("/brand/img/hero.webp", "/favicon-32.png"):
+        assert "content-encoding" not in c.get(url, headers={"Accept-Encoding": "gzip"}).headers, url
+    assert "content-encoding" not in c.get("/", headers={"Accept-Encoding": "identity"}).headers
+
+
+def test_schema_runs_once_per_file_and_again_after_file_is_deleted():
+    calls = []
+    with storage._connect() as con:
+        storage.once(con, "probe", lambda c: calls.append(1))
+        storage.once(con, "probe", lambda c: calls.append(1))
+    assert calls == [1]
+    storage.save_handoff("u", "проверка")
+    storage.DB.unlink()                                       # файл удалили: таблицы создаются заново
+    assert storage.save_handoff("u", "снова") == 1
+    with storage._connect() as con:
+        storage.once(con, "probe", lambda c: calls.append(1))
+    assert calls == [1, 1]
+
+
+def test_panel_list_reads_orders_in_one_query(monkeypatch):
+    monkeypatch.setenv("PANEL_PASSWORD", test_panel.PASSWORD)
+    panel.fails.clear()
+    ids = [test_panel.delivery_order(f"g{i}") for i in range(3)]
+
+    def no_single(*_):
+        raise AssertionError("список панели не должен читать заказы по одному")
+    monkeypatch.setattr(storage, "get_order", no_single)
+    monkeypatch.setattr(storage, "receipt_token", no_single)
+    body = test_panel.client().get("/api/panel/orders").json()
+    assert sorted(o["id"] for o in body["orders"]) == sorted(ids)
+    assert all(o["receipt"] and o["items"] for o in body["orders"])
+    stats = test_panel.client().get("/api/panel/stats").json()
+    assert stats["orders"] == 3
+
+
+def test_receipt_picture_is_the_same_when_background_is_reused():
+    import io
+    order = {"number": "0042", "lang": "ru", "people": 2, "method": "pickup", "zone": "city", "time": "19:30",
+             "address": "", "payment": "карта", "note": "", "demo": True,
+             "restaurants": [{"name": "Wok Point", "items": [{"name": "Сомян", "price": 3190, "qty": 2}]}]}
+    receipt_png._backdrop.cache_clear()
+    receipt_png._drift_parts.cache_clear()
+    first, again = io.BytesIO(), io.BytesIO()
+    receipt_png.render(order, first, format="PNG")
+    receipt_png.render(order, again, format="PNG")            # фон и сугроб из памяти
+    assert first.getvalue() == again.getvalue()
+    assert receipt_png._backdrop.cache_info().hits >= 1
+    assert receipts.png.cache_info().maxsize                   # готовые PNG по ссылке тоже не рисуются заново
