@@ -104,7 +104,7 @@ copy .env.example .env
 | `PHONE_HASH_SALT` | соль для хеша номера гостя |
 | `GEMINI_API_KEY` | ключ Google AI Studio; пусто: бот работает на правилах, голосовые выключены |
 | `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL` | основная и запасная модель |
-| `AI_TIMEOUT_SECONDS` | сколько секунд ждать ИИ, потом отвечать по правилам |
+| `AI_TIMEOUT_SECONDS` | сколько секунд ждать ИИ, потом отвечать по правилам; по умолчанию 6, больше 6,5 код не берёт, чтобы ответ пришёл не позже 8 секунд |
 | `META_TOKEN`, `META_PHONE_NUMBER_ID`, `META_APP_SECRET`, `META_VERIFY_TOKEN` | WhatsApp Cloud API от Meta |
 | `META_DISPLAY_NUMBER` | номер бота, который видит гость: для ссылок `wa.me` из корзины меню и в тексте для друзей общего стола; пусто: корзина идёт в веб-чат |
 | `PANEL_PASSWORD` | пароль панели для всей сети; пусто: этот вход выключен |

@@ -267,3 +267,82 @@ def test_night_question_without_kazakh_letters_answers_in_kazakh():
     at = datetime(2026, 12, 28, 3, 0, tzinfo=hours.TZ)
     r = engine.handle_reply(IncomingMessage("test", "org-night", "org", "тунде не ашык?"), at=at).text
     assert re.search(r"[әғқңөұүһі]", r), r
+
+
+# --- 3. без ИИ, с лимитом 429 и с медленным ИИ: ответ не позже 8 секунд --------------
+
+import time  # noqa: E402
+
+import httpx  # noqa: E402
+
+from app import config, llm  # noqa: E402
+
+ASKS = ["Сәлем! Хочу что-нибудь азиатское, нас двое, до 7 000 ₸", "а без острого?", "маган еки адамга бирдене"]
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("GEMINI_MODEL", "main-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODEL", "spare-model")
+    llm.reset_cooldown()
+    calls = []
+
+    def use(handler):
+        def wrapped(request):
+            calls.append(time.monotonic())
+            return handler(request)
+        monkeypatch.setattr(llm, "transport", httpx.MockTransport(wrapped))
+        return calls
+    yield use
+    llm.reset_cooldown()
+
+
+def _dialog_in_time(limit: float) -> list[str]:
+    g = Guest()
+    out = []
+    for text in ASKS:
+        start = time.monotonic()
+        out.append(g(text))
+        assert time.monotonic() - start < limit, text
+    assert "Wok Point" in out[0] and "Итого" in out[0]       # без ИИ правила собирают набор из кейса
+    return out
+
+
+def test_ai_timeout_is_capped_so_guest_waits_at_most_8_seconds(monkeypatch):
+    monkeypatch.setenv("AI_TIMEOUT_SECONDS", "20")
+    assert config.settings().ai_timeout <= config.MAX_AI_SECONDS < 8
+    monkeypatch.delenv("AI_TIMEOUT_SECONDS")
+    assert config.settings().ai_timeout <= 6.5
+
+
+def test_no_key_answers_by_rules(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    _dialog_in_time(2)
+
+
+def test_limit_429_on_both_models_answers_by_rules(ai):
+    calls = ai(lambda r: httpx.Response(429, json={"error": {"code": 429}}))
+    _dialog_in_time(2)
+    assert len(calls) <= 2            # главная и запасная модель, потом обе «отдыхают»
+
+
+def test_hung_ai_is_cut_by_clock_not_by_httpx(ai, monkeypatch):
+    # было: таймаут httpx считается на каждую фазу отдельно, зависший ответ мог держать гостя дольше
+    monkeypatch.setenv("AI_TIMEOUT_SECONDS", "1")
+    ai(lambda r: (time.sleep(4), httpx.Response(500))[1])     # ИИ молчит 4 с и не смотрит на таймаут
+    _dialog_in_time(2)
+
+
+def test_slow_ai_with_default_budget_answers_within_8_seconds(ai, monkeypatch):
+    # ИИ отвечает через 20 секунд: гость получает ответ по правилам не позже 8 секунд
+    def slow(request):
+        wait = min(20.0, float((request.extensions.get("timeout") or {}).get("read") or 20.0))
+        time.sleep(wait)
+        raise httpx.ReadTimeout("slow AI", request=request)
+    ai(slow)
+    g = Guest()
+    start = time.monotonic()
+    r = g(ASKS[0])
+    assert time.monotonic() - start < 8
+    assert "Wok Point" in r and "Итого" in r

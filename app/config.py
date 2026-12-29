@@ -44,6 +44,7 @@ class Settings:
 PANEL_SCOPES = (("ALL", None), ("TAKSIM", "Taksim Fast Food"), ("WOK_POINT", "Wok Point"), ("FRIDAY", "Friday"),
                 ("NAN", "NAN Cakes&Bakes"), ("AFSONA", "AFSONA"), ("AFSONA_FAMILY", "Afsona Family"),
                 ("SARQYT", "Sarqyt"), ("TRAVELERS", "Traveler's Coffee"))
+MAX_AI_SECONDS = 6.5     # потолок AI_TIMEOUT_SECONDS: ответ гостю не позже 8 секунд даже при медленном ИИ
 PANEL_VARS = tuple((key, "PANEL_PASSWORD" if key == "ALL" else f"PANEL_PASSWORD_{key}") for key, _ in PANEL_SCOPES)
 
 
@@ -60,7 +61,8 @@ def settings() -> Settings:
         gemini_api_key=env("GEMINI_API_KEY", "").strip(),
         gemini_model=env("GEMINI_MODEL", "gemini-3.1-flash-lite").strip(),
         gemini_fallback_model=env("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash-lite").strip(),
-        ai_timeout=float(env("AI_TIMEOUT_SECONDS", "8")),
+        # гость ждёт ответ не дольше 8 секунд: на ИИ не больше 6,5, остальное на код и сеть
+        ai_timeout=min(float(env("AI_TIMEOUT_SECONDS", "6")), MAX_AI_SECONDS),
         meta_token=env("META_TOKEN", "").strip(),
         meta_phone_number_id=env("META_PHONE_NUMBER_ID", "").strip(),
         meta_app_secret=env("META_APP_SECRET", "").strip(),

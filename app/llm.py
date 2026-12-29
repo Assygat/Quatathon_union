@@ -24,6 +24,8 @@ import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as Late
 from dataclasses import dataclass
 from typing import Literal
 
@@ -207,6 +209,21 @@ def reset_cooldown() -> None:
         _cooldown.clear()
 
 
+# Запрос к ИИ идёт в отдельном потоке, а ждём его по часам: таймаут httpx считает каждую фазу
+# (соединение, чтение) отдельно, и медленный ответ по кусочку мог бы держать гостя дольше срока
+_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ai")
+
+
+def _request_by(model: str, text: str, key: str, timeout: float) -> httpx.Response:
+    """Ответ ИИ не позже timeout секунд, иначе httpx.TimeoutException, как при обычном таймауте."""
+    future = _pool.submit(_request, model, text, key, timeout)
+    try:
+        return future.result(timeout=timeout + 0.2)
+    except Late:
+        future.cancel()
+        raise httpx.TimeoutException(f"ИИ {model} не уложился в {timeout:.1f} с") from None
+
+
 def _request(model: str, text: str, key: str, timeout: float) -> httpx.Response:
     body = {
         "systemInstruction": {"parts": [{"text": instruction()}]},
@@ -249,7 +266,7 @@ def parse(text: str, user_id: str = "") -> Result:
             break
         used = model
         try:
-            response = _request(model, clean, s.gemini_api_key, left)
+            response = _request_by(model, clean, s.gemini_api_key, left)
         except httpx.TimeoutException:
             log.warning("ИИ %s не ответил за %.0f с, отвечаем по правилам", model, s.ai_timeout)
             storage.log_llm(user_id, model, 0, 0, "timeout")
