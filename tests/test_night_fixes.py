@@ -494,3 +494,52 @@ def test_chat_restored_history_shows_last_buttons():
     assert 'document.fonts.ready.then(function () { scrollDown(true); })' in js
     css = _css("chat.css")
     assert ".composer textarea::placeholder { font-size: 14px; white-space: nowrap; }" in css
+
+
+# --- Ночь 6-8: документы для жюри ----------------------------------------------------------------------------
+import importlib.util  # noqa: E402
+import json as _json_docs  # noqa: E402
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+
+
+def _kk_review():
+    spec = importlib.util.spec_from_file_location("kk_review", ROOT_DIR / "scripts" / "kk_review.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_kk_review_is_built_from_current_texts_and_has_every_kazakh_phrase():
+    mod = _kk_review()
+    doc = (ROOT_DIR / "docs" / "KK_REVIEW.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert doc == mod.build(), "казахские фразы менялись: пересоберите py scripts/kk_review.py"
+    phrases = mod.kk_phrases()
+    assert len(phrases) >= 391 + 33 + 15 + 14
+    for phrase in phrases:
+        assert mod.cell(phrase) in doc, phrase
+
+
+def test_facts_match_the_data_and_reports():
+    facts = (ROOT_DIR / "docs" / "FACTS.md").read_text(encoding="utf-8")
+    raw = _json_docs.loads((ROOT_DIR / "data" / "raw" / "MK_Family_menu_database.json").read_text(encoding="utf-8"))
+    assert len(raw["menu"]) == 763 and len(raw["restaurants"]) == 8
+    assert sum(len(r["branches"]) for r in raw["restaurants"]) == 9
+    assert "**763**" in facts and "**8 / 9**" in facts
+    from app import templates
+    assert f"**{len(templates.KK)}** ответ" in facts
+    jury = (ROOT_DIR / "docs" / "jury_report.txt").read_text(encoding="utf-8")
+    assert "Диалогов: 264, сообщений: 935, ошибок: 0" in jury and "| 264 / 935 | **0** |" in facts
+    after = (ROOT_DIR / "docs" / "bench_report.txt").read_text(encoding="utf-8")
+    before = (ROOT_DIR / "docs" / "bench_report_before.txt").read_text(encoding="utf-8")
+    for report in (after, before):
+        assert "/api/panel/orders | 200" in report
+    assert not re.search(r"\d+x+\b", facts), "в FACTS.md осталось незаполненное число"
+
+
+def test_readme_links_the_jury_documents():
+    readme = (ROOT_DIR / "README.md").read_text(encoding="utf-8")
+    for doc in ("docs/HOW_WE_USED_AI.md", "docs/FACTS.md", "docs/KK_REVIEW.md"):
+        assert doc in readme and (ROOT_DIR / doc).exists(), doc
+    how = (ROOT_DIR / "docs" / "HOW_WE_USED_AI.md").read_text(encoding="utf-8")
+    assert "@" not in how and "AIza" not in how                # ни почты, ни ключей
