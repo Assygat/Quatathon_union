@@ -12,13 +12,15 @@
 
 from __future__ import annotations
 
+import gzip
 import html
+import json
 import re
 from datetime import datetime
 from functools import lru_cache
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from app import db, hours, menu, menu_cart, reviews
 from app.config import settings
@@ -149,17 +151,34 @@ def restaurants(at: datetime) -> list[dict]:
     return out
 
 
-@router.get("/menu/api/data")
-def data() -> dict:
-    at = hours.now().astimezone(hours.TZ)
-    return {
+@lru_cache(maxsize=4)
+def _data_body(at: datetime, wa_number: str) -> tuple[bytes, bytes]:
+    """Данные меню на эту минуту: JSON и он же в gzip.
+
+    Почти весь ответ (763 блюда, около 400 КБ) не меняется, а «открыто сейчас» меняется не чаще раза в минуту.
+    Поэтому собираем и сжимаем один раз в минуту, а не на каждый запрос: на слабом сервере (0,1 CPU)
+    это 0,18 с процессора на каждое открытие /menu. Содержимое то же, что отдал бы FastAPI.
+    """
+    body = json.dumps({
         "now": at.strftime("%H:%M"),
         "delivery_now": hours.delivery_open(at),
         "restaurants": restaurants(at),
         "dishes": list(_dishes()),
         "allergens": ALLERGENS,
-        "wa_number": settings().meta_display_number,   # пусто: «Отправить заказ» ведёт в веб-чат
-    }
+        "wa_number": wa_number,   # пусто: «Отправить заказ» ведёт в веб-чат
+    }, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    return body, gzip.compress(body, 6)
+
+
+@router.get("/menu/api/data")
+def data(request: Request) -> Response:
+    at = hours.now().astimezone(hours.TZ).replace(second=0, microsecond=0)
+    body, packed = _data_body(at, settings().meta_display_number)
+    if "gzip" in request.headers.get("accept-encoding", "").lower():
+        # уже сжато: GZipMiddleware видит Content-Encoding и второй раз не сжимает
+        return Response(packed, media_type="application/json",
+                        headers={"Content-Encoding": "gzip", "Vary": "Accept-Encoding"})
+    return Response(body, media_type="application/json")
 
 
 @router.get("/chat/api/dish/{dish_id}")

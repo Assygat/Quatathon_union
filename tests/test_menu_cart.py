@@ -87,9 +87,9 @@ def test_api_cart_rejects_bad_carts():
 
 def test_wa_number_comes_from_env_digits_only(monkeypatch):
     monkeypatch.setenv("META_DISPLAY_NUMBER", "+1 555-010-0000")
-    assert site.data()["wa_number"] == "15550100000"
+    assert client.get("/menu/api/data").json()["wa_number"] == "15550100000"
     monkeypatch.setenv("META_DISPLAY_NUMBER", "")
-    assert site.data()["wa_number"] == ""
+    assert client.get("/menu/api/data").json()["wa_number"] == ""
 
 
 def test_env_example_has_display_number():

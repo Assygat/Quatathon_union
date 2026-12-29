@@ -370,6 +370,29 @@ def test_text_is_gzipped_images_are_not():
     assert "content-encoding" not in c.get("/", headers={"Accept-Encoding": "identity"}).headers
 
 
+def test_menu_data_is_compressed_once_a_minute_and_stays_the_same(monkeypatch):
+    """Ночь 7: данные меню (400 КБ) сжимаются раз в минуту, а не на каждый запрос; содержимое не меняется."""
+    import gzip as _gzip, json as _json
+    from app import site
+    c = TestClient(app)
+    at = datetime(2026, 12, 28, 13, 0, 5, tzinfo=hours.TZ)
+    monkeypatch.setattr(hours, "now", lambda: at)
+    site._data_body.cache_clear()
+    plain = c.get("/menu/api/data", headers={"Accept-Encoding": "identity"})
+    packed = c.get("/menu/api/data", headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in plain.headers
+    assert packed.headers["content-encoding"] == "gzip" and packed.headers["vary"] == "Accept-Encoding"
+    assert plain.json() == packed.json()
+    assert len(plain.json()["dishes"]) == 763 and plain.json()["now"] == "13:00"
+    assert site._data_body.cache_info().misses == 1          # второй запрос той же минуты не сжимал заново
+    raw = c.stream("GET", "/menu/api/data", headers={"Accept-Encoding": "gzip"})
+    with raw as r:
+        body = b"".join(r.iter_raw())
+    assert _json.loads(_gzip.decompress(body)) == plain.json()     # сжато один раз, не дважды
+    at = datetime(2026, 12, 28, 13, 1, 0, tzinfo=hours.TZ)
+    assert c.get("/menu/api/data").json()["now"] == "13:01"   # новая минута — новые «открыто сейчас»
+
+
 def test_schema_runs_once_per_file_and_again_after_file_is_deleted():
     calls = []
     with storage._connect() as con:
