@@ -14,6 +14,8 @@
 
 **🎥 Бот работает в WhatsApp. Живые видео без монтажа:** [смотреть 6 записей](docs/original-videos/README.md)
 
+**Документация:** [docs/MK-Family-dokumentatsiya.pdf](docs/MK-Family-dokumentatsiya.pdf)
+
 **Презентация:** [docs/MK-Family-AI-gid.pdf](docs/MK-Family-AI-gid.pdf)
 
 Заказать можно четырьмя способами:
