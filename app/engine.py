@@ -2216,6 +2216,8 @@ def _shared_table(state: DialogState, p: Parsed, text: str, at: datetime, user_i
         rests = _table_rests(state, people or 2, budget, at)
         state.choosing = {"kind": "table_rest", "rests": rests}
         return t(lang, "table_ask_rest")
+    if state.table_code and table_chat.WHO.search(norm(text)) and table.info(state.table_code):
+        return table_chat.who(state.table_code, lang)      # организатор: «кто что выбрал» — как у участников
     if state.table_code and not state.table_groups:
         info = table.info(state.table_code)
         if info is None:

@@ -183,8 +183,13 @@ def _allergy_buttons(lang: str) -> list[list[str]]:
 
 
 def _who(seat: dict, lang: str) -> str:
-    """«Кто что выбрал»: имена, блюда и суммы. Ограничения других гостей не показываем."""
-    v = table.view(seat["code"], seat["secret"])
+    return who(seat["code"], lang, seat["secret"])
+
+
+def who(code: str, lang: str, secret: str | None = None) -> str:
+    """«Кто что выбрал»: имена, блюда и суммы. Ограничения других гостей не показываем.
+    Тот же ответ видят участник (по своему секрету) и организатор (без секрета участника)."""
+    v = table.view(code, secret)
     lines = []
     for m in v["members"]:
         if m["items"]:
