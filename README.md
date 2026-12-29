@@ -10,7 +10,7 @@
 
 **Бот для жюри:** https://mk-family-guide.onrender.com/chat
 
-**Видео:** скоро
+**Видео:** https://youtu.be/kTq6pSWmKq0
 
 **Презентация:** [docs/MK-Family-AI-gid.pdf](docs/MK-Family-AI-gid.pdf)
 
