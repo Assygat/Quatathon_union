@@ -140,4 +140,4 @@ copy .env.example .env
 - **3D-ролл на главной** (`design/img/hero.webp`, `drift.webp`): сделан командой с помощью Claude (Anthropic) в Blender, генератор изображений не использовался. Интерфейс и логотип WhatsApp, фото блюд с чужих сайтов и бренды банков не используются.
 - **Библиотеки:** FastAPI, Uvicorn, httpx, Pillow (картинка чека), segno (QR-код), python-dotenv, python-multipart, twilio, pytest. Версии в `requirements.txt`.
 - **Сервисы в боте:** Google Gemini (разбор сообщений и голосовых), WhatsApp Cloud API от Meta.
-- **ИИ-инструменты, с которыми делали проект:** Claude (Anthropic). В чате команды Claude вёл план и решения (`CLAUDE.md`), в VS Code Claude Code писал код, тесты и документацию. Ход работы записан в `PROGRESS.md`.
+- **ИИ-инструменты, с которыми делали проект:** Claude (Anthropic). В чате команды Claude вёл план и решения (`CLAUDE.md`), в VS Code Claude Code писал код, тесты и документацию. Ход работы записан в `PROGRESS.md`. Как именно мы работали с ИИ, 5 настоящих промптов и 5 ошибок ИИ, которые нашла команда: [docs/HOW_WE_USED_AI.md](docs/HOW_WE_USED_AI.md).
