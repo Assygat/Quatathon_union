@@ -13,7 +13,7 @@ body { margin: 0; font-family: var(--sans); font-size: 16px;
 .top { display: flex; justify-content: space-between; align-items: center; gap: 12px;
        padding: calc(12px + env(safe-area-inset-top)) 16px 10px; background: var(--sun); color: var(--nori); }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.logo-mark { flex: none; display: block; }
+.logo-mark { flex: none; display: flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
 .logo-img { display: block; height: 36px; width: auto; }
 .top h1 { margin: 0; font-family: var(--serif); font-size: 26px; font-weight: 900; letter-spacing: -0.02em; line-height: 1.1; }
 .top p { margin: 0; font-size: 13px; color: var(--nori); opacity: 0.85; }
@@ -71,11 +71,12 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .member:first-child { padding-top: 0; }
 .member:last-child { border-bottom: 0; padding-bottom: 0; }
 .member-head { display: flex; justify-content: space-between; gap: 8px; font-weight: 700; }
+.member-head > span:first-child { min-width: 0; overflow-wrap: anywhere; }   /* длинное имя переносится, сумма видна */
 .member.mine .member-head::after { content: none; }
 .you { color: var(--lacquer); font-size: 13px; font-weight: 650; margin-left: 6px; }
 .line { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; margin-top: 4px; font-size: 15px; }
 .sum { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.del { min-height: 36px; padding: 4px 12px; border: 1px solid var(--line); background: var(--paper); color: var(--muted);
+.del { min-height: 44px; padding: 4px 12px; border: 1px solid var(--line); background: var(--paper); color: var(--muted);
        font-weight: 400; font-size: 14px; }
 .del:hover { border-color: var(--lacquer); color: var(--lacquer); }
 
@@ -100,6 +101,9 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 [hidden] { display: none !important; }
 @media (max-width: 420px) {
+  .top { flex-wrap: wrap; }                         /* 360: кнопка уходит под название, а не наезжает на него */
+  .brand { flex: 1 1 200px; }
+  .copy { margin-left: auto; }
   .top h1 { font-size: 22px; white-space: nowrap; }
   .logo-img { height: 34px; }
   .copy { padding: 0 12px; font-size: 13px; }

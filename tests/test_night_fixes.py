@@ -413,3 +413,61 @@ def test_receipt_picture_is_the_same_when_background_is_reused():
     assert first.getvalue() == again.getvalue()
     assert receipt_png._backdrop.cache_info().hits >= 1
     assert receipts.png.cache_info().maxsize                   # готовые PNG по ссылке тоже не рисуются заново
+
+
+# --- 5. внешний вид: 360/390/768/1440, кнопки не меньше 44 px, ничего не вылезает -----------
+# Проверено в браузере (Edge, замер каждой кнопки и выхода за край на 17 состояниях страниц).
+# Здесь — чтобы найденные правила не откатили случайно.
+
+STATIC = Path(__file__).resolve().parent.parent / "app" / "static"
+
+
+def _css(name):
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+def test_panel_on_768_fits_screen():
+    # было: на 768 px очередь 300 px + лист заказа 481 px = 781, страница вылезала на 13 px
+    assert ".work{grid-template-columns:300px minmax(0,1fr)}.sheet{min-width:0}" in _css("panel.css")
+
+
+@pytest.mark.parametrize("name,rule", [
+    ("panel.css", ".quick button{border:1.5px solid #6C857A;border-radius:999px;padding:0 14px;min-height:44px;"),
+    ("panel.css", ".logo{display:flex;align-items:center;gap:12px;min-height:44px}"),
+    ("chat.css", ".logo-mark { flex: none; display: flex; align-items: center; justify-content: center; "
+                 "min-width: 44px; min-height: 44px; }"),
+    ("table.css", "min-width: 44px; min-height: 44px; }"),
+    ("pay.css", ".brand-mark { flex: none; display: flex;"),
+    ("menu.css", ".review-link { display: inline-flex; align-items: center; min-height: 44px;"),
+    ("menu.css", "align-self: stretch;"),
+    ("home.css", ".top a:not(.pill):not(.logo){padding:12px 0;margin:-12px 0}"),
+])
+def test_touch_targets_at_least_44px(name, rule):
+    # было: логотипы-ссылки 32-42 px, быстрые ответы панели 38 px, «2ГИС / Google Maps» 36 px,
+    # пункты меню главной на компьютере 21 px высотой
+    assert rule in _css(name)
+
+
+def test_offline_messages_exist_on_every_live_page():
+    for name, text in [("chat.js", "Нет связи с сервером"), ("panel.js", "Нет связи с сервером"),
+                       ("table.js", "Нет связи"), ("pay.js", "Нет связи")]:
+        assert text in _css(name), name
+
+
+def test_table_header_and_long_names_on_360():
+    css = _css("table.css")
+    # было: на 360 px кнопка «Скопировать ссылку» наезжала на подпись стола
+    assert ".top { flex-wrap: wrap; }" in css and ".copy { margin-left: auto; }" in css
+    # длинное имя без пробелов переносится, сумма участника видна; «Убрать» — 44 px
+    assert ".member-head > span:first-child { min-width: 0; overflow-wrap: anywhere; }" in css
+    assert ".del { min-height: 44px;" in css
+
+
+def test_chat_restored_history_shows_last_buttons():
+    js = _css("chat.js")
+    # было: после открытия страницы лента плавно ехала через историю и останавливалась
+    # выше последних кнопок «Подходит / Поменять» (шрифты и картинки догружались позже)
+    assert "scrollDown(true);                            // история восстановлена" in js
+    assert 'document.fonts.ready.then(function () { scrollDown(true); })' in js
+    css = _css("chat.css")
+    assert ".composer textarea::placeholder { font-size: 14px; white-space: nowrap; }" in css

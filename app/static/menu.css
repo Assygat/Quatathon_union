@@ -31,7 +31,7 @@ body {
   gap: 12px;
 }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.logo-mark { flex: none; display: block; }
+.logo-mark { flex: none; display: flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; }
 .logo-img { display: block; height: 36px; width: auto; }
 .brand h1 { margin: 0; font-family: var(--serif); font-size: 26px; font-weight: 900; letter-spacing: -0.02em; line-height: 1.1; }
 .brand p { margin: 0; font-size: 13px; color: var(--nori); opacity: 0.85; }
@@ -113,6 +113,7 @@ body {
 .search:focus-within { border-color: var(--nori); }
 .search input {
   flex: 1;
+  align-self: stretch;          /* поле на всю высоту рамки: нажатие не меньше 44 px */
   min-width: 0;
   border: 0;
   outline: none;
@@ -154,7 +155,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 4px 12px;
   border: 1.5px solid var(--line);
   border-radius: 999px;
@@ -294,7 +295,7 @@ body.has-cart .page { padding-bottom: calc(110px + env(safe-area-inset-bottom));
 .rest-card:has(.rest[aria-pressed="true"]) { border-color: var(--nori); box-shadow: inset 0 0 0 1.5px var(--nori); }
 .rest-card .rest { flex: none; width: 100%; border: 0; background: transparent; box-shadow: none; }
 .rest-reviews { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding: 0 14px 12px; }
-.review-link { display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px; border-radius: 999px;
+.review-link { display: inline-flex; align-items: center; min-height: 44px; padding: 6px 12px; border-radius: 999px;
                background: var(--paper); border: 1px solid var(--line); color: var(--nori); font-size: 13px; font-weight: 600;
                text-decoration: none; }
 .reviews-label { flex-basis: 100%; font-size: 13px; color: var(--muted); }

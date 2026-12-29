@@ -21,7 +21,7 @@ STYLE = """
 :root{color-scheme:light}
 body{background:var(--snow);font-size:17px;line-height:1.6}
 header{background:var(--sun);padding:28px 20px 24px}header div,main{max-width:720px;margin:0 auto}
-.home{display:inline-flex;align-items:center;gap:10px;font-weight:650;margin-bottom:14px}
+.home{display:inline-flex;align-items:center;gap:10px;font-weight:650;margin-bottom:14px;min-height:44px}
 .home img{display:block;height:40px;width:auto}
 h1{font-family:var(--serif);font-weight:900;font-size:clamp(26px,6.8vw,44px);line-height:1.1;letter-spacing:-.01em;overflow-wrap:break-word}
 header p{margin:8px 0 0;opacity:.85}

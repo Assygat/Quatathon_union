@@ -29,7 +29,21 @@
     try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); } catch (e) { return []; }
   }
 
-  function scrollDown() { log.scrollTop = log.scrollHeight; }
+  // Новое сообщение — плавно вниз. instant — сразу, без анимации через всю историю (открытие страницы).
+  function scrollDown(instant) {
+    if (instant === true) log.style.scrollBehavior = "auto";
+    log.scrollTop = log.scrollHeight;
+    if (instant === true) log.style.scrollBehavior = "";
+  }
+  // Шрифты, аватар и картинка чека догружаются позже и удлиняют ленту: при открытии страницы
+  // снова показываем низ с последними кнопками. Картинка догрузилась потом — листаем вниз,
+  // только если гость и так был внизу, а не читает историю.
+  window.addEventListener("load", function () { scrollDown(true); });
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { scrollDown(true); });
+  log.addEventListener("load", function (e) {             // событие load картинок не всплывает: ловим на захвате
+    var grown = e.target && e.target.offsetHeight || 0;
+    if (log.scrollHeight - log.scrollTop - log.clientHeight - grown < 80) scrollDown(true);
+  }, true);
 
   // «*жирный*» — разметка WhatsApp; в веб-чате звёздочки не показываем
   function plain(text) {
@@ -475,6 +489,7 @@
         bubble(last ? item : { who: item.who, text: item.text, receipt: item.receipt, card: item.card, links: item.links });
       });
       showExamples(history.length <= 1);
+      scrollDown(true);                            // история восстановлена: сразу к последним кнопкам
     } else {
       add({ who: "bot", text: config.greeting });
       showExamples(true);
