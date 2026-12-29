@@ -352,6 +352,7 @@ def _merge_items(state: DialogState, p: Parsed) -> None:
         state.want = [i for i in state.want if i.get("key") != key and key not in i.get("also", [])]
     if _swap_same(state, p):
         return
+    more = bool(re.search(r"(?<![а-яa-z])(?:ещ[её]|добав\w*|плюс|тагы|кос|косыныз|косып)(?![а-яa-z])", norm(p.text)))
     for new in p.items:
         if new.get("exact"):
             same = next((i for i in state.want if i.get("exact") == new["exact"]
@@ -360,6 +361,10 @@ def _merge_items(state: DialogState, p: Parsed) -> None:
             same = next((i for i in state.want if i.get("id") == new["id"]), None)
         else:
             same = next((i for i in state.want if new.get("key") and i.get("key") == new["key"]), None)
+            if same is None and new.get("key"):
+                # «2 пиццы маргарита» после выбранной «Пиццы «Маргарита»»: то же блюдо, а не вторая строка
+                ids = {d.id for d in wants.matches(new)}
+                same = next((i for i in state.want if i.get("id") and i["id"] in ids), None)
         if same is None:
             state.want.append(dict(new))
             continue
@@ -367,7 +372,8 @@ def _merge_items(state: DialogState, p: Parsed) -> None:
             same.update(words=new.get("words") or same.get("words", []), rest=new.get("rest") or same.get("rest"),
                         said=new.get("said") or same.get("said"), id=new.get("id"))
         if new.get("qty"):
-            same["qty"] = new["qty"]
+            # «ещё 2 пиццы» к трём пиццам — пять; «2 пиццы» в ответ на «Сколько порций?» — две
+            same["qty"] = new["qty"] + same["qty"] if more and same.get("qty") else new["qty"]
 
 
 def _choose_restaurant(state: DialogState, r: str) -> None:
@@ -533,6 +539,10 @@ def _auto_choice(state: DialogState, notes: list[str]) -> None:
         notes.append(t(state.lang, "want_auto", name=d.name, restaurant=d.restaurant))
 
 
+# Похожие блюда, уже показанные в этом ответе: «гнездо глухаря» и «салат огурчики» не повторяют «Салат чобан»
+_ALT_SHOWN: ContextVar[set[str] | None] = ContextVar("alt_shown", default=None)
+
+
 def _missing_item(state: DialogState, item: dict, scope: str | None, found: wants.Found) -> list[str]:
     """Блюда нет (или оно не подходит под ограничения): честно говорим и предлагаем замену из базы."""
     lang, what = state.lang, item["said"]
@@ -560,7 +570,15 @@ def _missing_item(state: DialogState, item: dict, scope: str | None, found: want
         if where:
             out.append(t(lang, "want_elsewhere", what=what, names=", ".join(where)))
     elif found.elsewhere:
-        out += [t(lang, "dish_alternatives"), _dish_lines(found.elsewhere[:3])]
+        shown = _ALT_SHOWN.get()
+        if shown is None:
+            shown = set()
+            _ALT_SHOWN.set(shown)
+        # первый список до 3 блюд, следующие только новые и всего не больше 4: ответ короче 1000 знаков
+        alts = [d for d in found.elsewhere if d.id not in shown][:min(2, 4 - len(shown)) if shown else 3]
+        shown.update(d.id for d in alts)
+        if alts:
+            out += [t(lang, "dish_alternatives"), _dish_lines(alts)]
     return out
 
 
@@ -568,6 +586,7 @@ def _resolve_wants(state: DialogState, at: datetime) -> tuple[list[str], str | N
     """Ищем названные блюда в базе. Возвращает заметки для ответа и вопрос (выбор варианта
     или ресторана), если без ответа гостя дальше нельзя."""
     lang = state.lang
+    _ALT_SHOWN.set(set())
     # Названное гостем блюдо стол не убирает: о нём предупреждаем в чеке. Аллергия убирает всегда.
     f = {**_filters(state), "diet": (), "diet_strict": False}
     notes: list[str] = []
@@ -1331,6 +1350,95 @@ def _last_address(user_id: str) -> dict | None:
     return None
 
 
+# --- правка готового набора: «убери лепешку», «убери один донер», «добавь ещё один», «ещё одну пиццу» ---
+CART_REMOVE = re.compile(r"^(?:убери|уберите|убрать|удали|удалите|удалить|минус|не надо|не нужно|не нужен|не нужна)"
+                         r"\s+(?P<what>.+)$")
+CART_REMOVE_KK = re.compile(r"^(?P<what>.+?)\s+(?:алып таста\w*|алып тастаныз|керек емес|алма)$")
+CART_MORE = re.compile(r"^(?:(?:добав\w*|плюс|кос)\s+)?(?P<more>еще|тагы|плюс)?\s*"
+                       r"(?P<n>\d{1,2}|один|одну|одно|два|две|три|бир|еки|уш)?\s*(?P<what>.*?)\s*(?:кос\w*)?$")
+CART_NUM = {"один": 1, "одну": 1, "одно": 1, "два": 2, "две": 2, "три": 3, "бир": 1, "еки": 2, "уш": 3}
+CART_FILLER = {"из", "заказа", "набора", "пожалуйста", "все", "это", "мне", "порцию", "порции", "штуку", "штуки",
+               "шт", "такой", "такую", "такое", "же", "еще", "тагы", "дана", "из", "корзины"}
+
+
+def _cart_stems(what: str) -> list[str]:
+    words = [w for w in re.findall(r"[а-яa-z]+", what) if len(w) >= 3 and w not in CART_FILLER]
+    return [w if len(w) <= 3 else w[:max(3, len(w) - 2)] for w in words]   # «колу» → «кол», «лепешку» → «лепеш»
+
+
+def _cart_hits(lines: list[tuple[Dish, int]], stems: list[str]) -> list[tuple[Dish, int]]:
+    """Строки набора, в названии которых есть слова гостя (с начала слова: «лепешку» → «Лепешка»)."""
+    def has(d: Dish, s: str) -> bool:
+        return any(w.startswith(s) for w in re.findall(r"[а-яa-z]+", norm(d.name)))
+    if not stems:
+        return []
+    return [x for x in lines if all(has(x[0], s) for s in stems)] or \
+        [x for x in lines if any(has(x[0], s) for s in stems)]
+
+
+def _set_lines(state: DialogState, lines: list[tuple[Dish, int]], note: str, at: datetime, user_id: str,
+               touched: str | None = None) -> str:
+    """Набор ровно из этих строк: названные гостем блюда с количеством, планировщик ничего не меняет.
+    touched — блюдо, которое гость только что правил: «ещё один» потом относится к нему."""
+    old = {i.get("id"): i for i in state.want if i.get("id")}
+    state.want = [{**old.get(d.id, {"key": None, "also": [], "words": [], "rest": d.restaurant}),
+                   "said": old.get(d.id, {}).get("said") or d.name, "id": d.id, "qty": q,
+                   "last": d.id == touched} for d, q in lines]
+    state.choosing, state.upsell_offer = None, None
+    return _propose(state, at, user_id, [note], updated=False)
+
+
+def _edit_cart(state: DialogState, p: Parsed, text: str, at: datetime, user_id: str) -> str | None:
+    """Гость правит показанный набор. Меняем только названную строку, остальное не трогаем."""
+    if not state.cart or state.status not in ("proposed", "details") or state.choosing or state.table_groups \
+            or state.upsell_offer or state.extra_pending or state.addr_offer:
+        return None
+    lang, said = state.lang, norm(text).strip(" .!?")
+    lines = _lines(state.cart)
+    m = CART_REMOVE.match(said) or CART_REMOVE_KK.match(said)
+    if m:
+        what = m.group("what")
+        first = what.split()[0] if what.split() else ""
+        n = CART_NUM.get(first) or (int(first) if first.isdigit() else None)
+        hits = _cart_hits(lines, _cart_stems(what.split(None, 1)[1] if n and len(what.split()) > 1 else what))
+        if len(hits) > 1 and not re.search(r"(?<![а-яa-z])(?:все|всё|оба|обе|барлыгын|бәрін)(?![а-яa-z])", said):
+            return t(lang, "cart_which", names=_names([d for d, _ in hits], lang))   # «убери рис», а риса два
+        if not hits:
+            if p.remove or p.items:
+                return t(lang, "cart_absent", what=what)
+            return None                           # «убери острое»: это ограничение, его разберут правила
+        drop = {d.id for d, _ in hits}
+        if n:
+            rest = [(d, q - n if d.id in drop else q) for d, q in lines]
+            rest = [(d, q) for d, q in rest if q > 0]
+        else:
+            rest = [(d, q) for d, q in lines if d.id not in drop]
+        if not rest:
+            _fresh_order(state)
+            return t(lang, "cart_all_removed")
+        return _set_lines(state, rest, t(lang, "cart_removed", names=_names([d for d, _ in hits], lang)), at, user_id)
+    m = CART_MORE.match(said)
+    if not m or not (m.group("more") or m.group("n")) or not re.match(r"^(?:добав|плюс|кос|еще|тагы)", said):
+        return None
+    n = CART_NUM.get(m.group("n") or "") or (int(m.group("n")) if (m.group("n") or "").isdigit() else 1)
+    stems = _cart_stems(m.group("what"))
+    if stems:
+        hits = _cart_hits(lines, stems)[:1]
+        if not hits:
+            return None                           # «добавь ещё колу»: новое блюдо, обычный путь
+    else:
+        ids = {d.id for d, _ in lines}
+        last = next((i["id"] for i in state.want if i.get("last") and i.get("id") in ids), None) \
+            or next((i["id"] for i in reversed(state.want) if i.get("id") in ids), None)
+        hits = [x for x in lines if x[0].id == last] if last else (lines if len(lines) == 1 else [])
+        if not hits:
+            return t(lang, "cart_more_which")
+    target = hits[0][0].id
+    grown = [(d, q + n if d.id == target else q) for d, q in lines]
+    return _set_lines(state, grown, t(lang, "cart_added", names=_names([hits[0][0]], lang), n=n), at, user_id,
+                      touched=target)
+
+
 def _last_order(user_id: str) -> dict | None:
     """Последний неотменённый заказ этого гостя с блюдами. Из общего стола — только блюда самого гостя
     (организатора); если он себе ничего не брал, берём заказ раньше."""
@@ -1472,6 +1580,7 @@ def _details_step(state: DialogState, p: Parsed | None, text: str, at: datetime,
                 missing = delivery.quote(_total(state.cart), state.zone or CITY).missing
                 offer_text = t(lang, "upsell_free", zone=t(lang, state.zone or CITY), missing=money(missing),
                                name=offer.dish.name, price=money(offer.dish.price), new_total=money(offer.new_total))
+                offer_text = offer_text[:1].upper() + offer_text[1:]   # «Қала ішінде…»: по-казахски зона в начале
             else:
                 offer_text = t(lang, "upsell_pair", name=offer.dish.name, price=money(offer.dish.price),
                                new_total=money(offer.new_total))
@@ -1720,6 +1829,23 @@ def _photo(state: DialogState, media, caption: str, user_id: str) -> str:
     return _join(head, _dish_lines(found, numbered=True), t(lang, "photo_hint"))
 
 
+def _say_again(state: DialogState, text: str, options: list[tuple[str, str]]) -> list[str]:
+    """Бот собрался ответить то же, что в прошлый раз: значит, не понял гостя.
+    Вместо повтора — что именно бот ждёт: кнопки, примеры или оператор. Последний вариант всегда другой."""
+    lang = state.lang
+    said = []
+    if text in (t("ru", "attack"), t("kk", "attack")):
+        said.append(t(lang, "attack_again"))
+    labels = [label for label, _ in options]
+    if labels and not any("₸" in x for x in labels):
+        said.append(t(lang, "again_choose", choices=" / ".join(labels[:6])))
+    elif labels:
+        said.append(t(lang, "again_number"))
+    said.append(t(lang, "again_set" if state.status == "proposed" else "again_free"))
+    said += [t(lang, "again_operator"), t(lang, "again_operator2")]
+    return said
+
+
 def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
     text = (msg.text or "").strip()
     picture = photo.photo_of(msg)
@@ -1781,8 +1907,8 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         if result.data:
             llm.merge(p, result.data)
             lang_guess = p.lang
-    if len(re.findall(r"\w+", text)) >= 2:
-        state.lang = lang_guess
+    if len(re.findall(r"\w+", text)) >= 2 and (whole.lang_sure or lang_guess != whole.lang):
+        state.lang = lang_guess        # без слов-признаков («палау крек») язык разговора остаётся прежним
     lang = state.lang
 
     if whole.payment == "cash" or p.payment == "cash":
@@ -1839,6 +1965,10 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
         state.lang = lang
         repeat_notes = _load_repeat(state, prev)
         p = Parsed(text=text, lang=lang, intents=set())
+
+    edited = _edit_cart(state, p, text, at, msg.user_id)
+    if edited is not None:
+        return edited
 
     if state.status == "done":
         if p.has_order_info:
@@ -2001,7 +2131,8 @@ def _respond(state: DialogState, msg: IncomingMessage, at: datetime) -> str:
 
 # --- отмена и изменение заказа (CLAUDE.md 7.9) -------------------------------
 
-CANCEL_WORD = re.compile(r"\s*(?:отмен\w*|бас тарт\w*)\s*")
+CANCEL_WORD = re.compile(r"\s*(?:(?:не надо ничего|ничего не надо|не надо|не нужно|все|короче)[ ,]+)?"
+                         r"(?:отмен\w*|бас тарт\w*)(?:\s+(?:все|барин|барын))?\s*[.!]*\s*")
 
 
 def _cancel_flow(state: DialogState, p: Parsed, text: str, user_id: str) -> str | None:
@@ -2021,7 +2152,7 @@ def _cancel_flow(state: DialogState, p: Parsed, text: str, user_id: str) -> str 
         if {"change_order", "change_set"} & p.intents:
             return _reopen(state, user_id)
         return None
-    if "cancel_order" in p.intents:
+    if "cancel_order" in p.intents or (bare and not state.table_groups):     # «отмена» под набором — тоже
         if state.cart or state.want or state.status != "new":
             _reset(state)                          # заказ ещё не передан: просто забываем черновик
             state.lang = lang
@@ -2478,12 +2609,14 @@ def _handle_reply(msg: IncomingMessage, at: datetime | None, deliver, links: lis
                 raise _Rejected()      # состояние не сохраняем: гость не видел этот набор
             options, number_ok = [], False
         else:
+            options, number_ok = _options(state)
             sig = str(zlib.crc32(text.encode()))
             if sig == state.last_reply:
-                text = t(state.lang, "same_again")   # одинаковый ответ два раза подряд не отправляем
+                # одинаковый ответ два раза подряд не отправляем: говорим иначе, что бот ждёт от гостя
+                text = next(x for x in _say_again(state, text, options)
+                            if str(zlib.crc32(x.encode())) != state.last_reply)
                 sig = str(zlib.crc32(text.encode()))
             state.last_reply = sig
-            options, number_ok = _options(state)
         state.options = [text_ for _, text_ in options] if number_ok else []
         state.buttons = [[label, text_] for label, text_ in options]
         if state.status == "forgotten":

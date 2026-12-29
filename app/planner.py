@@ -21,6 +21,8 @@ from app import diets, menu
 from app.menu import Dish
 
 MAIN_SHARE = 0.8
+MAX_MAIN_KINDS = 6      # разных основных блюд в наборе на компанию
+MAX_SHARED_KINDS = 2    # разных салатов (закусок, хлеба) в наборе
 
 
 @dataclass
@@ -138,13 +140,17 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
                 remaining -= g.price
                 portions -= g.serves
 
-    # 2. Основное каждому
+    # 2. Основное каждому. Видов не больше MAX_MAIN_KINDS: на 15 человек 6 блюд по 2-3 порции,
+    # а не 15 разных строк — чек короче 1000 знаков и читается за секунду
     pool = max(remaining * MAIN_SHARE, cheapest.price * portions)
-    spent = 0
+    spent, kinds = 0, []
     for slot in range(portions):
         left = portions - slot
         limit = min((pool - spent) / left, remaining - cheapest.price * (left - 1))
         fresh = [d for d in mains if d.id not in used and d.price <= limit]
+        if len(kinds) >= MAX_MAIN_KINDS:
+            count = {d.id: q for d, q in result.lines}
+            fresh = sorted((d for d in kinds if d.price <= limit), key=lambda d: count.get(d.id, 0))[:1]
         pick_from = fresh or [d for d in mains if d.price <= limit] or [cheapest]
         # суп берём, только если основное блюдо не помещается в долю
         # при столе сначала likely, потом ask (diets.rank: меньше — лучше)
@@ -155,6 +161,8 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
                                              d.price, -mains.index(d)))
         _add(result.lines, dish)
         used.add(dish.id)
+        if dish.id not in {k.id for k in kinds}:
+            kinds.append(dish)
         spent += dish.price
         remaining -= dish.price
 
@@ -163,7 +171,11 @@ def plan(restaurant: str, people: int, budget: int, *, cuisine: str | None = Non
     for course in menu.SHARED:
         options = [d for d in menu.search(restaurant=restaurant, courses={course}, **{**filters, "cuisine": None})
                    if not d.ask_operator and d.id not in used]
-        for d in options[:per_course]:
+        sorts = options[:min(per_course, MAX_SHARED_KINDS)]      # не больше двух видов, остальное — порциями
+        for k in range(per_course):
+            if not sorts:
+                break
+            d = sorts[k % len(sorts)]
             if d.price <= remaining:
                 _add(result.lines, d)
                 used.add(d.id)

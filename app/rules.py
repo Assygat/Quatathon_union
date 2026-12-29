@@ -22,6 +22,8 @@ RU_PEOPLE = {
     "семь": 7, "восьмеро": 8, "восемь": 8, "девять": 9, "десять": 10, "двенадцать": 12,
 }
 KZ_NUM = {"бир": 1, "еки": 2, "уш": 3, "торт": 4, "бес": 5, "алты": 6, "жети": 7, "сегиз": 8, "тогыз": 9, "он": 10}
+# «екеуміз», «үшеуге»: казахские собирательные числа (после norm: екеумиз, ушеуге)
+KZ_COLLECTIVE = {"екеу": 2, "ушеу": 3, "тортеу": 4, "бесеу": 5, "алтау": 6, "жетеу": 7, "сегизеу": 8}
 COLLECTIVE = r"(двое|двоих|трое|троих|четверо|четверых|пятеро|пятерых|шестеро|шестерых|семеро|семерых|восьмеро)"
 
 # --- словари ---------------------------------------------------------------
@@ -64,7 +66,9 @@ KZ_MARKERS = {"маган", "адамга", "адам", "керек", "бирд�
               "жеткиз", "жеткизу", "алып", "мын", "емес", "ащы", "аши", "балага", "канша", "кешке", "сагат",
               "бизге", "биз", "ушин", "болады", "жарайды", "салем", "калай", "кандай", "ыстык", "тагам", "киси",
               "еки", "уш", "тапсырыс", "тапсырыстан", "тапсырысты", "тарту", "тартамын", "калсын",
-              "озгерту", "унайды", "тапсырысымды", "кайтала", "кайталау", "алдынгы"}       # «торт» не маркер: по-русски это десерт
+              "озгерту", "унайды", "тапсырысымды", "кайтала", "кайталау", "алдынгы",
+              "бар", "аллергиям", "аллергиям бар", "жангак", "жангакка", "жангакты", "сутке", "балыкка",
+              "тунде", "ашык", "жабык", "казир"}       # «торт» не маркер: по-русски это десерт
 RU_MARKERS = {"хочу", "нас", "до", "без", "на", "что", "нибудь", "можно", "пожалуйста", "доставка", "человек",
               "острого", "острое", "сколько", "мне", "нам", "привет", "здравствуйте", "есть", "какой", "будет",
               "давай", "надо", "нужно", "заказ", "двое", "трое", "троих", "двоих", "азиатское", "из", "и",
@@ -89,6 +93,7 @@ class TimeReq:
 class Parsed:
     text: str
     lang: str = "ru"
+    lang_sure: bool = False   # в тексте есть хоть одно русское или казахское слово-признак
     budget: int | None = None
     budget_per_person: bool = False
     people: int | None = None
@@ -139,6 +144,12 @@ def _lang(raw: str, t: str) -> str:
     return "kk" if kz > ru else "ru"
 
 
+def _lang_sure(raw: str, t: str) -> bool:
+    """«палау крек» (опечатка): ни одного признака — язык разговора не меняем."""
+    words = set(re.findall(r"[a-zа-я]+", t))
+    return bool(words & (KZ_MARKERS | RU_MARKERS)) or any(has_kz_letters(w) for w in raw.lower().split())
+
+
 def _time(t: str) -> tuple[TimeReq | None, str]:
     tomorrow = bool(re.search(r"\bзавтра|\bертен", t))
     m = re.search(r"\bчерез\s+(\d+)\s*(мин|минут\w*)\b|(\d+)\s*минуттан кейин", t)
@@ -172,6 +183,7 @@ def _people(t: str) -> tuple[int | None, str]:
         r"\b(\d{1,3}|[а-я]+)\s*(?:адам\w*|киси\w*)",
         r"\b(?:на|для|накорми\w*)\s+" + COLLECTIVE + r"\b",
         r"\b(вдвоем|втроем|вчетвером)\b",
+        r"\b(" + "|".join(KZ_COLLECTIVE) + r")(?:ге|ге гана|миз|мыз|имиз|ымыз)?\b",
         r"\b" + COLLECTIVE + r"\b",
     ]
     for p in patterns:
@@ -179,7 +191,7 @@ def _people(t: str) -> tuple[int | None, str]:
         if not m:
             continue
         word = m.group(1)
-        n = int(word) if word.isdigit() else RU_PEOPLE.get(word) or KZ_NUM.get(word)
+        n = int(word) if word.isdigit() else RU_PEOPLE.get(word) or KZ_NUM.get(word) or KZ_COLLECTIVE.get(word)
         if n and 0 < n <= 200:
             return n, t[:m.start()] + " " + t[m.end():]
     if re.search(r"\b(мне одному|мне одной|для себя|я один|я одна|на одного|на одну персону|для одного|"
@@ -386,7 +398,7 @@ def parse(text: str) -> Parsed:
         p.dish_words = [i["said"] for i in p.items]
         return p
     t = norm(raw)
-    p = Parsed(text=raw, lang=_lang(raw, t))
+    p = Parsed(text=raw, lang=_lang(raw, t), lang_sure=_lang_sure(raw, t))
     p.time, rest = _time(t)
     p.people, rest = _people(rest)
     p.budget, p.budget_per_person = _budget(rest)
